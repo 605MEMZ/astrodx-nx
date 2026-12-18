@@ -140,7 +140,7 @@
 /* Bump when shipping. Printed at compile time (#pragma message in main.c)
  * and at boot, so a stale source tree is obvious from either the build
  * output or debug.log. */
-#define PHI_SRC_REV   "astrodx-u6-p12"
+#define PHI_SRC_REV   "astrodx-u6-release"
 
 /* ---- Android package name -- VERIFY THIS AGAINST YOUR APK -----------------
  * Returned by our fake getPackageName(). Unity surfaces it as
@@ -435,7 +435,7 @@
  * chatter, which on a long session was both a lot of SD writes and a real
  * source of jitter on a 3-core machine. Set back to 1 to diagnose.
  * Unity 6.3 bring-up (astrodx-u6-p1): verbose logging ON for diagnostics. */
-#define DEBUG_LOG 1
+#define DEBUG_LOG 0
 
 /* GC stop-the-world (round 100).
  *
