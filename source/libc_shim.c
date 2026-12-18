@@ -922,10 +922,20 @@ const char *nx_pack_relpath(const char *path) {
  * collections/<name>/manifest.json, gets a "Sharing violation" and then dies on a
  * NullReference inside Playlist.LoadFromManifestPath, leaving a 0-byte manifest.
  * Logging every file operation on such a path (with flags and result) answers why
- * in one run instead of guessing. */
+ * in one run instead of guessing.
+ *
+ * Phase 3: also trace the game's levels/ folder (maidata.txt, bg.jpg, bg.png,
+ * track.ogg, track.mp3) under a shared 48-line budget so one run shows whether
+ * those files opened cleanly or hit an error without flooding the log. */
+static int _lvl_n = 0;
 static void col_trace(const char *op, const char *path, long a, long r) {
-  if (path && strstr(path, "collections"))
+  if (!path) return;
+  if (strstr(path, "collections"))
     debugPrintf("[col] %s(%s, a=%ld) -> %ld\n", op, path, a, r);
+  if (strstr(path, "levels/") && _lvl_n < 48) {
+    _lvl_n++;
+    debugPrintf("[lvl] %s(%s, a=%ld) -> %ld\n", op, path, a, r);
+  }
 }
 int open_fake(const char *path, int flags, ...) {
   char pb[768];
@@ -2504,6 +2514,13 @@ FILE *fopen_fake(const char *path, const char *mode) {
     if (n_log < 400) { n_log++;
       debugPrintf("[fop] %s\n", path ? path : "(null)"); }
   }
+  /* Phase 3: log levels/ fopen attempts at entry -- col_trace() only runs
+   * after a successful open, so a failed fopen would otherwise be invisible.
+   * Shares the 48-line budget with col_trace(). */
+  if (path && strstr(path, "levels/") && _lvl_n < 48) {
+    _lvl_n++;
+    debugPrintf("[lvl] fopen-try(%s, %s)\n", path, mode ? mode : "(null)");
+  }
   path = dev_path(path, pb, sizeof pb);
   path = casetest_redirect(path);
   const char *synth = synthetic_proc(path);
@@ -2962,7 +2979,14 @@ void *dlsym_fake(void *handle, const char *symbol) {
     extern void nx_extra_load_all(void);
     nx_extra_load_all();
     p = so_resolve_external(symbol);
-    if (p) { debugPrintf("dlsym(%s) -> %p [after loading the BASS add-ons]\n", symbol, p); return p; }
+    if (p) {
+      /* Wrap here too: this path bypassed nx_bass_wrap, so BASS_Mixer_* calls
+       * resolved after the add-ons loaded ran untraced. */
+      extern void *nx_bass_wrap(const char *name, void *real);
+      void *w = nx_bass_wrap(symbol, p);
+      debugPrintf("dlsym(%s) -> %p [after loading the BASS add-ons]\n", symbol, w ? w : p);
+      return w ? w : p;
+    }
   }
   debugPrintf("dlsym(%s) -> NULL\n", symbol);
   return NULL;

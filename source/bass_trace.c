@@ -30,7 +30,17 @@ typedef int       (*fn_channelplay)(uint32_t, int);
 typedef int       (*fn_channelpause)(uint32_t);
 typedef int       (*fn_errorgetcode)(void);
 typedef int       (*fn_channelsetattribute)(uint32_t, uint32_t, float);
-typedef int       (*fn_mixerstreamcreate)(uint32_t, uint32_t, uint32_t, void *);
+/* BASS_Mixer_StreamCreate(DWORD freq, DWORD chans, DWORD flags) takes 3 args
+ * (the old 4-arg prototype passed a bogus 4th argument). */
+typedef uint32_t  (*fn_mixerstreamcreate)(uint32_t, uint32_t, uint32_t);
+typedef int       (*fn_channelstop)(uint32_t);
+typedef int       (*fn_channelslideattribute)(uint32_t, uint32_t, float, uint32_t);
+typedef uint64_t  (*fn_channelgetposition)(uint32_t, uint32_t);
+typedef int       (*fn_mixerstreamaddchannel)(uint32_t, uint32_t, uint32_t);
+typedef int       (*fn_mixerstreamaddchannelex)(uint32_t, uint32_t, uint32_t, uint64_t, uint64_t);
+typedef uint32_t  (*fn_mixerchannelflags)(uint32_t, uint32_t, uint32_t);
+typedef uint64_t  (*fn_mixerchannelgetposition)(uint32_t, uint32_t);
+typedef uint64_t  (*fn_mixerchannelgetpositionex)(uint32_t, uint32_t, uint32_t);
 
 static struct {
   fn_init               init;
@@ -43,6 +53,14 @@ static struct {
   fn_errorgetcode       errorgetcode;
   fn_channelsetattribute channelsetattribute;
   fn_mixerstreamcreate  mixerstreamcreate;
+  fn_channelstop        channelstop;
+  fn_channelslideattribute channelslideattribute;
+  fn_channelgetposition channelgetposition;
+  fn_mixerstreamaddchannel mixerstreamaddchannel;
+  fn_mixerstreamaddchannelex mixerstreamaddchannelex;
+  fn_mixerchannelflags  mixerchannelflags;
+  fn_mixerchannelgetposition mixerchannelgetposition;
+  fn_mixerchannelgetpositionex mixerchannelgetpositionex;
   void                 *real[10];
 } B;
 
@@ -76,8 +94,21 @@ static void *w_pluginload(const char *file, uint32_t flags) {
 }
 static uint32_t w_streamcreatefile(int mem, const void *file, uint64_t off, uint64_t len, uint32_t flags) {
   uint32_t h = B.streamcreatefile ? B.streamcreatefile(mem, file, off, len, flags) : 0;
+  /* BASS_UNICODE (0x80000000) says `file` is a UTF-16LE path. Reading it as a
+   * C string stopped at the first high-byte NUL and printed "/" for every
+   * gameplay stream (flags=0x80220000). Decode it to ASCII ('?' otherwise)
+   * so the trace names the actual file. */
+  char u8[256];
+  const char *show = (file && !mem) ? (const char *)file : "(mem)";
+  if (!mem && file && (flags & 0x80000000u)) {
+    const uint16_t *w = (const uint16_t *)file;
+    size_t i = 0;
+    for (; i + 1 < sizeof u8 && w[i]; i++) u8[i] = (char)(w[i] < 0x80 ? w[i] : '?');
+    u8[i] = 0;
+    show = u8;
+  }
   debugPrintf("[bass] BASS_StreamCreateFile(mem=%d,file=%s,off=%llu,len=%llu,flags=0x%x) -> 0x%x%s\n",
-              mem, (file && !mem) ? (const char *)file : "(mem)",
+              mem, show,
               (unsigned long long)off, (unsigned long long)len, flags, h,
               h ? "" : "  *** FAILED ***");
   if (!h) {
@@ -95,6 +126,10 @@ static uint32_t w_streamcreate(uint32_t freq, uint32_t chans, uint32_t flags, ui
 static int   w_channelplay(uint32_t h, int restart) {
   int r = B.channelplay ? B.channelplay(h, restart) : 0;
   debugPrintf("[bass] BASS_ChannelPlay(0x%x,%d) -> %d%s\n", h, restart, r, r ? "" : "  *** FAILED ***");
+  if (!r) {
+    ensure_errorgetcode();
+    debugPrintf("[bass]   err=%d\n", B.errorgetcode ? B.errorgetcode() : -999);
+  }
   return r;
 }
 static int   w_channelpause(uint32_t h) {
@@ -106,13 +141,90 @@ static int   w_channelsetattribute(uint32_t h, uint32_t attrib, float v) {
   int r = B.channelsetattribute ? B.channelsetattribute(h, attrib, v) : 0;
   debugPrintf("[bass] BASS_ChannelSetAttribute(0x%x,attrib=%u,%.3f) -> %d%s\n",
               h, attrib, (double)v, r, r ? "" : "  *** FAILED ***");
+  if (!r) {
+    ensure_errorgetcode();
+    debugPrintf("[bass]   err=%d\n", B.errorgetcode ? B.errorgetcode() : -999);
+  }
   return r;
 }
-static uint32_t w_mixerstreamcreate(uint32_t freq, uint32_t chans, uint32_t flags, void *win) {
-  uint32_t h = B.mixerstreamcreate ? B.mixerstreamcreate(freq, chans, flags, win) : 0;
+static uint32_t w_mixerstreamcreate(uint32_t freq, uint32_t chans, uint32_t flags) {
+  uint32_t h = B.mixerstreamcreate ? B.mixerstreamcreate(freq, chans, flags) : 0;
   debugPrintf("[bass] BASS_Mixer_StreamCreate(freq=%u,ch=%u,flags=0x%x) -> 0x%x%s\n",
               freq, chans, flags, h, h ? "" : "  *** FAILED ***");
   return h;
+}
+static int   w_channelstop(uint32_t h) {
+  int r = B.channelstop ? B.channelstop(h) : 0;
+  debugPrintf("[bass] BASS_ChannelStop(0x%x) -> %d\n", h, r);
+  return r;
+}
+static int   w_channelslideattribute(uint32_t h, uint32_t attrib, float v, uint32_t time) {
+  int r = B.channelslideattribute ? B.channelslideattribute(h, attrib, v, time) : 0;
+  debugPrintf("[bass] BASS_ChannelSlideAttribute(0x%x,attrib=%u,%.3f,time=%u) -> %d\n",
+              h, attrib, (double)v, time, r);
+  return r;
+}
+static uint64_t w_channelgetposition(uint32_t h, uint32_t mode) {
+  uint64_t r = B.channelgetposition ? B.channelgetposition(h, mode) : 0;
+  static int n = 0;
+  if (n < 12) {
+    n++;
+    debugPrintf("[bass] BASS_ChannelGetPosition(0x%x,mode=%u) -> %llu\n",
+                h, mode, (unsigned long long)r);
+  }
+  return r;
+}
+static int   w_mixerstreamaddchannel(uint32_t mixer, uint32_t chan, uint32_t flags) {
+  int r = B.mixerstreamaddchannel ? B.mixerstreamaddchannel(mixer, chan, flags) : 0;
+  debugPrintf("[bass] BASS_Mixer_StreamAddChannel(mixer=0x%x,chan=0x%x,flags=0x%x) -> %d%s\n",
+              mixer, chan, flags, r, r ? "" : "  *** FAILED ***");
+  if (!r) {
+    ensure_errorgetcode();
+    debugPrintf("[bass]   err=%d\n", B.errorgetcode ? B.errorgetcode() : -999);
+  }
+  return r;
+}
+static int   w_mixerstreamaddchannelex(uint32_t mixer, uint32_t chan, uint32_t flags,
+                                       uint64_t start, uint64_t len) {
+  int r = B.mixerstreamaddchannelex ? B.mixerstreamaddchannelex(mixer, chan, flags, start, len) : 0;
+  debugPrintf("[bass] BASS_Mixer_StreamAddChannelEx(mixer=0x%x,chan=0x%x,flags=0x%x,start=%llu,len=%llu) -> %d%s\n",
+              mixer, chan, flags, (unsigned long long)start, (unsigned long long)len,
+              r, r ? "" : "  *** FAILED ***");
+  if (!r) {
+    ensure_errorgetcode();
+    debugPrintf("[bass]   err=%d\n", B.errorgetcode ? B.errorgetcode() : -999);
+  }
+  return r;
+}
+static uint32_t w_mixerchannelflags(uint32_t h, uint32_t flags, uint32_t mask) {
+  uint32_t r = B.mixerchannelflags ? B.mixerchannelflags(h, flags, mask) : 0;
+  static int n = 0;
+  if (n < 20) {
+    n++;
+    debugPrintf("[bass] BASS_Mixer_ChannelFlags(0x%x,flags=0x%x,mask=0x%x) -> 0x%x\n",
+                h, flags, mask, r);
+  }
+  return r;
+}
+static uint64_t w_mixerchannelgetposition(uint32_t h, uint32_t mode) {
+  uint64_t r = B.mixerchannelgetposition ? B.mixerchannelgetposition(h, mode) : 0;
+  static int n = 0;
+  if (n < 12) {
+    n++;
+    debugPrintf("[bass] BASS_Mixer_ChannelGetPosition(0x%x,mode=%u) -> %llu\n",
+                h, mode, (unsigned long long)r);
+  }
+  return r;
+}
+static uint64_t w_mixerchannelgetpositionex(uint32_t h, uint32_t mode, uint32_t delay) {
+  uint64_t r = B.mixerchannelgetpositionex ? B.mixerchannelgetpositionex(h, mode, delay) : 0;
+  static int n = 0;
+  if (n < 12) {
+    n++;
+    debugPrintf("[bass] BASS_Mixer_ChannelGetPositionEx(0x%x,mode=%u,delay=%u) -> %llu\n",
+                h, mode, delay, (unsigned long long)r);
+  }
+  return r;
 }
 
 /* BASS_PluginLoadW -- the managed side asks for the WIDE entry point first and
@@ -153,6 +265,14 @@ void *nx_bass_wrap(const char *name, void *real) {
   if (!strcmp(name, "BASS_ChannelPause"))          { B.channelpause = (fn_channelpause)real; return (void *)&w_channelpause; }
   if (!strcmp(name, "BASS_ChannelSetAttribute"))   { B.channelsetattribute = (fn_channelsetattribute)real; return (void *)&w_channelsetattribute; }
   if (!strcmp(name, "BASS_Mixer_StreamCreate"))    { B.mixerstreamcreate = (fn_mixerstreamcreate)real; return (void *)&w_mixerstreamcreate; }
+  if (!strcmp(name, "BASS_ChannelStop"))           { B.channelstop = (fn_channelstop)real; return (void *)&w_channelstop; }
+  if (!strcmp(name, "BASS_ChannelSlideAttribute")) { B.channelslideattribute = (fn_channelslideattribute)real; return (void *)&w_channelslideattribute; }
+  if (!strcmp(name, "BASS_ChannelGetPosition"))    { B.channelgetposition = (fn_channelgetposition)real; return (void *)&w_channelgetposition; }
+  if (!strcmp(name, "BASS_Mixer_StreamAddChannel"))   { B.mixerstreamaddchannel = (fn_mixerstreamaddchannel)real; return (void *)&w_mixerstreamaddchannel; }
+  if (!strcmp(name, "BASS_Mixer_StreamAddChannelEx")) { B.mixerstreamaddchannelex = (fn_mixerstreamaddchannelex)real; return (void *)&w_mixerstreamaddchannelex; }
+  if (!strcmp(name, "BASS_Mixer_ChannelFlags"))       { B.mixerchannelflags = (fn_mixerchannelflags)real; return (void *)&w_mixerchannelflags; }
+  if (!strcmp(name, "BASS_Mixer_ChannelGetPosition")) { B.mixerchannelgetposition = (fn_mixerchannelgetposition)real; return (void *)&w_mixerchannelgetposition; }
+  if (!strcmp(name, "BASS_Mixer_ChannelGetPositionEx")) { B.mixerchannelgetpositionex = (fn_mixerchannelgetpositionex)real; return (void *)&w_mixerchannelgetpositionex; }
   if (!strcmp(name, "BASS_ErrorGetCode"))          { B.errorgetcode = (fn_errorgetcode)real; return real; }
   return NULL;
 }

@@ -866,6 +866,34 @@ static SLresult bq_Enqueue(void *self, const void *pBuffer, SLuint32 size) {
     memcpy(b->own, pBuffer, size);
   b->data = b->own;
   b->size = size;
+  /* Diagnostic (one-shot): dump the first non-zero 32-bit PCM words the
+   * producer ever submits. The boot sound (0x8000000f) was a brief pop and
+   * then silence; the raw hex + float values tell a real signal from
+   * denormals or bit-noise. */
+  {
+    static int dumped = 0;
+    if (!dumped && p->sbytes == 4 && size >= 32) {
+      const uint32_t *u = (const uint32_t *)b->own;
+      const SLuint32 n = size / 4u;
+      SLuint32 k = 0;
+      while (k < n && u[k] == 0) k++;
+      if (k < n) {
+        dumped = 1;
+        char line[256];
+        int off = snprintf(line, sizeof line,
+                           "[fmod] first-pcm (size=%u is_float=%d @%u):",
+                           (unsigned)size, p->is_float, (unsigned)k);
+        for (SLuint32 j = 0; j < 4 && k + j < n && off > 0 && off < (int)sizeof line; j++) {
+          const uint32_t w = u[k + j];
+          float f;
+          memcpy(&f, &w, sizeof f);
+          off += snprintf(line + off, sizeof line - (size_t)off,
+                          " 0x%08x(%.4f)", (unsigned)w, (double)f);
+        }
+        debugPrintf("%s\n", line);
+      }
+    }
+  }
   {
     const int bps = (p->channels >= 2 ? 2 : 1) * (p->sbytes > 0 ? p->sbytes : 2);
     if (!p->blk) p->blk = bps ? size / (SLuint32)bps : 0;
@@ -891,6 +919,17 @@ static SLresult bq_Enqueue(void *self, const void *pBuffer, SLuint32 size) {
         if (a > mx) mx = a;
       }
       p->lvl = (SLuint32)mx;
+    } else if (p->is_float && p->sbytes == 4 && size) {
+      /* 32-bit float PCM (what BASS produces): scale |f| to the same S16
+       * range so the [audio] stats show a real level instead of lvl0. */
+      const float *pf = (const float *)b->own;
+      const SLuint32 n = size / 4u;
+      float mx = 0.0f;
+      for (SLuint32 k = 0; k < n; k++) {
+        float a = fabsf(pf[k]);
+        if (a > mx) mx = a;
+      }
+      p->lvl = (SLuint32)(mx * 32767.0f);
     }
   }
   p->q_tail = next;
