@@ -140,7 +140,7 @@
 /* Bump when shipping. Printed at compile time (#pragma message in main.c)
  * and at boot, so a stale source tree is obvious from either the build
  * output or debug.log. */
-#define PHI_SRC_REV   "astrodx-u6-p7"
+#define PHI_SRC_REV   "astrodx-u6-p8"
 
 /* ---- Android package name -- VERIFY THIS AGAINST YOUR APK -----------------
  * Returned by our fake getPackageName(). Unity surfaces it as
@@ -255,7 +255,7 @@
  *
  * Set to 0 to report the real system locale. That is the correct setting if the
  * login is ever solved; today it means a Chinese console cannot start the game. */
-#define PHI_FORCE_ENGLISH_FOR_ZH 1
+#define PHI_FORCE_ENGLISH_FOR_ZH 0
 
 /* ---- NativeAudio device report -- THE LATENCY BUDGET ----------------------
  * Phigros drives chart audio and hitsounds through Exceed7 NativeAudio

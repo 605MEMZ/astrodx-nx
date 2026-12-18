@@ -1772,6 +1772,78 @@ void *nx_extra_dlsym(void *handle, const char *symbol) {
   return (void *)so_try_find_addr_rx(&extra_mods[idx], symbol);
 }
 
+static void nx_init_system_fonts(void) {
+  char dir[640], fpath[768];
+  snprintf(dir, sizeof dir, "%s/sysfonts", DATA_ROOT);
+  mkdir(dir, 0755);
+
+  static const struct { PlSharedFontType type; const char *name; } kFonts[] = {
+    { PlSharedFontType_ChineseSimplified,    "SwitchChineseSimplified.ttf" },
+    { PlSharedFontType_ExtChineseSimplified, "SwitchExtChineseSimplified.ttf" },
+    { PlSharedFontType_Standard,             "SwitchStandard.ttf" },
+    { PlSharedFontType_ChineseTraditional,   "SwitchChineseTraditional.ttf" },
+    { PlSharedFontType_KO,                   "SwitchKorean.ttf" },
+  };
+  int need_pl = 0;
+  for (size_t i = 0; i < sizeof(kFonts) / sizeof(kFonts[0]); i++) {
+    struct stat st;
+    snprintf(fpath, sizeof fpath, "%s/%s", dir, kFonts[i].name);
+    if (stat(fpath, &st) != 0 || st.st_size <= 0) { need_pl = 1; break; }
+  }
+  if (need_pl) {
+    Result rc = plInitialize(PlServiceType_User);
+    if (R_SUCCEEDED(rc)) {
+      int extracted = 0;
+      for (size_t i = 0; i < sizeof(kFonts) / sizeof(kFonts[0]); i++) {
+        struct stat st;
+        snprintf(fpath, sizeof fpath, "%s/%s", dir, kFonts[i].name);
+        if (stat(fpath, &st) == 0 && st.st_size > 0) continue;
+        PlFontData fd;
+        memset(&fd, 0, sizeof fd);
+        if (R_SUCCEEDED(plGetSharedFontByType(&fd, kFonts[i].type)) && fd.address && fd.size > 0) {
+          FILE *fp = fopen(fpath, "wb");
+          if (fp) {
+            fwrite(fd.address, 1, fd.size, fp);
+            fclose(fp);
+            extracted++;
+            debugPrintf("[font] extracted %s (%u bytes)\n", kFonts[i].name, (unsigned)fd.size);
+          }
+        }
+      }
+      plExit();
+      debugPrintf("[font] Switch shared fonts ready (%d newly extracted)\n", extracted);
+    } else {
+      debugPrintf("[font] plInitialize(User) failed rc=0x%x\n", (unsigned)rc);
+    }
+  }
+  snprintf(fpath, sizeof fpath, "%s/fonts.xml", dir);
+  FILE *xf = fopen(fpath, "wb");
+  if (xf) {
+    static const char kXml[] =
+      "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+      "<familyset version=\"22\">\n"
+      "  <family name=\"sans-serif\">\n"
+      "    <font weight=\"400\" style=\"normal\">SwitchStandard.ttf</font>\n"
+      "  </family>\n"
+      "  <family lang=\"zh-Hans\">\n"
+      "    <font weight=\"400\" style=\"normal\">SwitchChineseSimplified.ttf</font>\n"
+      "    <font weight=\"400\" style=\"normal\">SwitchExtChineseSimplified.ttf</font>\n"
+      "  </family>\n"
+      "  <family lang=\"zh-Hant\">\n"
+      "    <font weight=\"400\" style=\"normal\">SwitchChineseTraditional.ttf</font>\n"
+      "  </family>\n"
+      "  <family lang=\"ja\">\n"
+      "    <font weight=\"400\" style=\"normal\">SwitchStandard.ttf</font>\n"
+      "  </family>\n"
+      "  <family lang=\"ko\">\n"
+      "    <font weight=\"400\" style=\"normal\">SwitchKorean.ttf</font>\n"
+      "  </family>\n"
+      "</familyset>\n";
+    fwrite(kXml, 1, sizeof(kXml) - 1, xf);
+    fclose(xf);
+  }
+}
+
 int main(int argc, char *argv[]) {
   /* Runtime address of this function. The exception handler uses it to turn a
    * fault PC inside this NRO (never registered as a module) into an offset that
@@ -2657,6 +2729,7 @@ int main(int argc, char *argv[]) {
    * ScopedJNI/LocalScope inside initJni get a NULL JNIEnv and crash. It also
    * AttachCurrentThread()s and RegisterNatives() for each subsystem (our fake
    * env handles FindClass/RegisterNatives as safe no-ops). */
+  nx_init_system_fonts();
   ALooper *ui_looper = ALooper_prepare(0);
   debugPrintf("[boot] UI thread ALooper prepared=%p\n", (void *)ui_looper);
   {

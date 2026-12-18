@@ -658,6 +658,18 @@ static const char *dev_path(const char *p, char *buf, size_t n) {
   }
   if (p[0] == '/') {
     if (!strncmp(p, "/switch", 7)) { snprintf(buf, n, "sdmc:%s", p); return buf; }
+    if (!strcmp(p, "/etc/fonts.xml")) {
+      snprintf(buf, n, "%s/sysfonts/fonts.xml", nx_root());
+      return buf;
+    }
+    if (!strcmp(p, "/system/fonts")) {
+      snprintf(buf, n, "%s/sysfonts", nx_root());
+      return buf;
+    }
+    if (!strncmp(p, "/system/fonts/", 14)) {
+      snprintf(buf, n, "%s/sysfonts/%s", nx_root(), p + 14);
+      return buf;
+    }
     /* Same StreamingAssets path after Unity strips the jar prefix:
      *   [io] open(/assets/aa/settings.json) -> -1 */
     if (!strncmp(p, "/assets/", 8) || !strcmp(p, "/assets")) {
