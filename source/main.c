@@ -2841,15 +2841,39 @@ int main(int argc, char *argv[]) {
 
   /* Hand the engine its own large-stack thread (see nx_engine_thread). */
   {
+    typedef void (*fn_on_vsync)(int64_t frame_time_ns);
+    fn_on_vsync on_vsync = NULL;
+    {
+      uintptr_t ub = (uintptr_t)unity_mod.load_virtbase;
+      if (*(volatile uint32_t *)(ub + PHI_ON_VSYNC_FN) == 0xF81E0FFEu) {
+        on_vsync = (fn_on_vsync)(ub + PHI_ON_VSYNC_FN);
+        int64_t t0 = (int64_t)armTicksToNs(armGetSystemTick());
+        on_vsync(t0);
+        on_vsync(t0);
+        debugPrintf("[vsync] Unity 6.3 60Hz VSync ticker armed @libunity+0x%x\n",
+                    (unsigned)PHI_ON_VSYNC_FN);
+      } else {
+        debugPrintf("[vsync] SKIP 60Hz VSync ticker: +0x%x = 0x%08x (expected 0xF81E0FFE)\n",
+                    (unsigned)PHI_ON_VSYNC_FN, *(volatile uint32_t *)(ub + PHI_ON_VSYNC_FN));
+      }
+    }
     Thread et;
     if (R_SUCCEEDED(threadCreate(&et, nx_engine_thread, NULL, NULL,
                                  NX_ENGINE_STACK_BYTES, 0x2C, -2))) {
       debugPrintf("[boot] engine thread started (stack %u MB)\n",
                   (unsigned)(NX_ENGINE_STACK_BYTES >> 20));
       threadStart(&et);
+      int64_t last_vsync_ns = (int64_t)armTicksToNs(armGetSystemTick());
       while (!__atomic_load_n(&g_engine_done, __ATOMIC_ACQUIRE)) {
         nx_looper_pump_fds(ui_looper);
-        svcSleepThread(4000000ULL);
+        if (on_vsync) {
+          int64_t now_ns = (int64_t)armTicksToNs(armGetSystemTick());
+          if (now_ns - last_vsync_ns >= 16666667LL) {
+            last_vsync_ns = now_ns;
+            on_vsync(now_ns);
+          }
+        }
+        svcSleepThread(2000000ULL);
       }
       threadWaitForExit(&et);
       threadClose(&et);

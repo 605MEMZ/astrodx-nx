@@ -208,6 +208,7 @@ static const NxPatchWord PHI_BRANCH_FORCES[] = { { 0, 0, 0 } };  /* placeholder 
  */
 #define PHI_PACING_GETTER     0x76a1d4   /* 6000.3.18f1: Swappy::IsSupported() */
 #define PHI_CHOREO_GETTER     0x78018c   /* 6000.3.18f1: GetChoreographer() */
+#define PHI_ON_VSYNC_FN       0x780010   /* 6000.3.18f1: OnChoreographerVsync(int64_t ns) */
 
 /* ===========================================================================
  * 4. Boehm GC stop-the-world bridge  -- DERIVED, HIGH confidence
