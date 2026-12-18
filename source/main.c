@@ -2408,6 +2408,23 @@ int main(int argc, char *argv[]) {
    * writes 128 MB below every reservation. */
   nx_patch_region_granularity((uintptr_t)unity_mod.load_virtbase);
 
+  /* Force Unity AndroidVideoMedia into VideoMediaMemoryOutput (outputMode=1) so
+   * VideoPlayer consumes planar I420 frames from our FFmpeg MediaNDK shim instead
+   * of Android SurfaceTexture / GL_TEXTURE_EXTERNAL_OES.
+   * libunity+0x914198: `b.ne 0x9141ac` (0x540000a1) -> `b 0x9141e8` (0x14000014). */
+  { uintptr_t ub_vid = (uintptr_t)unity_mod.load_virtbase;
+    volatile uint32_t *vs = (uint32_t *)(ub_vid + 0x914198u);
+    if (*vs == 0x540000a1u) {
+      uint32_t b_mem = 0x14000014u;
+      so_patch_code((void *)vs, &b_mem, sizeof b_mem);
+      so_flush_caches(&unity_mod);
+      debugPrintf("[video] forced VideoMediaMemoryOutput (outputMode=1) @libunity+0x914198\n");
+    } else if (*vs == 0x14000014u) {
+      debugPrintf("[video] VideoMediaMemoryOutput already forced @libunity+0x914198\n");
+    } else {
+      debugPrintf("[video] SKIP VideoMediaMemoryOutput patch @libunity+0x914198: 0x%08x != 0x540000a1\n", *vs);
+    } }
+
   /* Catch managed exceptions at throw time. The boot flow dies on a
    * NullReferenceException whose managed stack LunarConsole never receives, so
    * the failing method has been invisible for a dozen builds. __cxa_throw is

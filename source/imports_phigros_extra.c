@@ -54,6 +54,7 @@
 #include <sys/socket.h>
 #include <math.h>
 #include "so_util.h"   /* DynLibFunction */
+#include "mediandk_shim.h"
 #include "util.h"      /* debugPrintf -- the loader core's logger.
                         * NOT diag.h: that header exists but declares no
                         * printf-style logger, and there is no log_printf
@@ -87,46 +88,7 @@ const char *AMEDIAFORMAT_KEY_SLICE_HEIGHT    = "slice-height";
 const char *AMEDIAFORMAT_KEY_STRIDE          = "stride";
 const char *AMEDIAFORMAT_KEY_WIDTH           = "width";
 
-/* ---- MediaNDK: codec / extractor / format / datasource ------------------ */
-static int     AMediaCodec_configure(void) { NOTSUP("AMediaCodec_configure"); return AMEDIA_ERROR_UNSUPPORTED; }
-static void*   AMediaCodec_createDecoderByType(void) { NOTSUP("AMediaCodec_createDecoderByType"); return NULL; }
-static void    AMediaCodec_delete(void) { NOTSUP("AMediaCodec_delete"); }
-static int64_t AMediaCodec_dequeueInputBuffer(void) { NOTSUP("AMediaCodec_dequeueInputBuffer"); return -1; }
-static int64_t AMediaCodec_dequeueOutputBuffer(void) { NOTSUP("AMediaCodec_dequeueOutputBuffer"); return -1; }
-static int     AMediaCodec_flush(void) { NOTSUP("AMediaCodec_flush"); return AMEDIA_ERROR_UNSUPPORTED; }
-static void*   AMediaCodec_getInputBuffer(void) { NOTSUP("AMediaCodec_getInputBuffer"); return NULL; }
-static void*   AMediaCodec_getOutputBuffer(void) { NOTSUP("AMediaCodec_getOutputBuffer"); return NULL; }
-static void*   AMediaCodec_getOutputFormat(void) { NOTSUP("AMediaCodec_getOutputFormat"); return NULL; }
-static int     AMediaCodec_queueInputBuffer(void) { NOTSUP("AMediaCodec_queueInputBuffer"); return AMEDIA_ERROR_UNSUPPORTED; }
-static int     AMediaCodec_releaseOutputBuffer(void) { NOTSUP("AMediaCodec_releaseOutputBuffer"); return AMEDIA_ERROR_UNSUPPORTED; }
-static int     AMediaCodec_setOutputSurface(void) { NOTSUP("AMediaCodec_setOutputSurface"); return AMEDIA_ERROR_UNSUPPORTED; }
-static int     AMediaCodec_start(void) { NOTSUP("AMediaCodec_start"); return AMEDIA_ERROR_UNSUPPORTED; }
-static int     AMediaCodec_stop(void) { NOTSUP("AMediaCodec_stop"); return AMEDIA_ERROR_UNSUPPORTED; }
-static void    AMediaDataSource_delete(void) { NOTSUP("AMediaDataSource_delete"); }
-static void*   AMediaDataSource_new(void) { NOTSUP("AMediaDataSource_new"); return NULL; }
-static void    AMediaDataSource_setClose(void) { NOTSUP("AMediaDataSource_setClose"); }
-static void    AMediaDataSource_setGetSize(void) { NOTSUP("AMediaDataSource_setGetSize"); }
-static void    AMediaDataSource_setReadAt(void) { NOTSUP("AMediaDataSource_setReadAt"); }
-static void    AMediaDataSource_setUserdata(void) { NOTSUP("AMediaDataSource_setUserdata"); }
-static bool    AMediaExtractor_advance(void) { NOTSUP("AMediaExtractor_advance"); return false; }
-static void    AMediaExtractor_delete(void) { NOTSUP("AMediaExtractor_delete"); }
-static int64_t AMediaExtractor_getSampleTime(void) { NOTSUP("AMediaExtractor_getSampleTime"); return -1; }
-static size_t  AMediaExtractor_getSampleTrackIndex(void) { NOTSUP("AMediaExtractor_getSampleTrackIndex"); return 0; }
-static size_t  AMediaExtractor_getTrackCount(void) { NOTSUP("AMediaExtractor_getTrackCount"); return 0; }
-static void*   AMediaExtractor_getTrackFormat(void) { NOTSUP("AMediaExtractor_getTrackFormat"); return NULL; }
-static void*   AMediaExtractor_new(void) { NOTSUP("AMediaExtractor_new"); return NULL; }
-static int     AMediaExtractor_readSampleData(void) { NOTSUP("AMediaExtractor_readSampleData"); return AMEDIA_ERROR_UNSUPPORTED; }
-static int     AMediaExtractor_seekTo(void) { NOTSUP("AMediaExtractor_seekTo"); return AMEDIA_ERROR_UNSUPPORTED; }
-static int     AMediaExtractor_selectTrack(void) { NOTSUP("AMediaExtractor_selectTrack"); return AMEDIA_ERROR_UNSUPPORTED; }
-static int     AMediaExtractor_setDataSource(void) { NOTSUP("AMediaExtractor_setDataSource"); return AMEDIA_ERROR_UNSUPPORTED; }
-static int     AMediaExtractor_setDataSourceCustom(void) { NOTSUP("AMediaExtractor_setDataSourceCustom"); return AMEDIA_ERROR_UNSUPPORTED; }
-static int     AMediaExtractor_setDataSourceFd(void) { NOTSUP("AMediaExtractor_setDataSourceFd"); return AMEDIA_ERROR_UNSUPPORTED; }
-static void    AMediaFormat_delete(void) { NOTSUP("AMediaFormat_delete"); }
-static bool    AMediaFormat_getFloat(void) { NOTSUP("AMediaFormat_getFloat"); return false; }
-static bool    AMediaFormat_getInt32(void) { NOTSUP("AMediaFormat_getInt32"); return false; }
-static bool    AMediaFormat_getInt64(void) { NOTSUP("AMediaFormat_getInt64"); return false; }
-static bool    AMediaFormat_getString(void) { NOTSUP("AMediaFormat_getString"); return false; }
-static void    AMediaFormat_setInt32(void) { NOTSUP("AMediaFormat_setInt32"); }
+/* ---- MediaNDK: implemented by FFmpeg-backed mediandk_shim.c ------------- */
 
 /* ---- AImageReader + AHardwareBuffer (camera path -- 0 uses in game code) - */
 static void    AHardwareBuffer_acquire(void) { NOTSUP("AHardwareBuffer_acquire"); }
@@ -242,45 +204,45 @@ DynLibFunction phigros_extra_functions[] = {
   { "AMEDIAFORMAT_KEY_SLICE_HEIGHT", (uintptr_t)&AMEDIAFORMAT_KEY_SLICE_HEIGHT },
   { "AMEDIAFORMAT_KEY_STRIDE", (uintptr_t)&AMEDIAFORMAT_KEY_STRIDE },
   { "AMEDIAFORMAT_KEY_WIDTH", (uintptr_t)&AMEDIAFORMAT_KEY_WIDTH },
-  { "AMediaCodec_configure", (uintptr_t)&AMediaCodec_configure },
-  { "AMediaCodec_createDecoderByType", (uintptr_t)&AMediaCodec_createDecoderByType },
-  { "AMediaCodec_delete", (uintptr_t)&AMediaCodec_delete },
-  { "AMediaCodec_dequeueInputBuffer", (uintptr_t)&AMediaCodec_dequeueInputBuffer },
-  { "AMediaCodec_dequeueOutputBuffer", (uintptr_t)&AMediaCodec_dequeueOutputBuffer },
-  { "AMediaCodec_flush", (uintptr_t)&AMediaCodec_flush },
-  { "AMediaCodec_getInputBuffer", (uintptr_t)&AMediaCodec_getInputBuffer },
-  { "AMediaCodec_getOutputBuffer", (uintptr_t)&AMediaCodec_getOutputBuffer },
-  { "AMediaCodec_getOutputFormat", (uintptr_t)&AMediaCodec_getOutputFormat },
-  { "AMediaCodec_queueInputBuffer", (uintptr_t)&AMediaCodec_queueInputBuffer },
-  { "AMediaCodec_releaseOutputBuffer", (uintptr_t)&AMediaCodec_releaseOutputBuffer },
-  { "AMediaCodec_setOutputSurface", (uintptr_t)&AMediaCodec_setOutputSurface },
-  { "AMediaCodec_start", (uintptr_t)&AMediaCodec_start },
-  { "AMediaCodec_stop", (uintptr_t)&AMediaCodec_stop },
-  { "AMediaDataSource_delete", (uintptr_t)&AMediaDataSource_delete },
-  { "AMediaDataSource_new", (uintptr_t)&AMediaDataSource_new },
-  { "AMediaDataSource_setClose", (uintptr_t)&AMediaDataSource_setClose },
-  { "AMediaDataSource_setGetSize", (uintptr_t)&AMediaDataSource_setGetSize },
-  { "AMediaDataSource_setReadAt", (uintptr_t)&AMediaDataSource_setReadAt },
-  { "AMediaDataSource_setUserdata", (uintptr_t)&AMediaDataSource_setUserdata },
-  { "AMediaExtractor_advance", (uintptr_t)&AMediaExtractor_advance },
-  { "AMediaExtractor_delete", (uintptr_t)&AMediaExtractor_delete },
-  { "AMediaExtractor_getSampleTime", (uintptr_t)&AMediaExtractor_getSampleTime },
-  { "AMediaExtractor_getSampleTrackIndex", (uintptr_t)&AMediaExtractor_getSampleTrackIndex },
-  { "AMediaExtractor_getTrackCount", (uintptr_t)&AMediaExtractor_getTrackCount },
-  { "AMediaExtractor_getTrackFormat", (uintptr_t)&AMediaExtractor_getTrackFormat },
-  { "AMediaExtractor_new", (uintptr_t)&AMediaExtractor_new },
-  { "AMediaExtractor_readSampleData", (uintptr_t)&AMediaExtractor_readSampleData },
-  { "AMediaExtractor_seekTo", (uintptr_t)&AMediaExtractor_seekTo },
-  { "AMediaExtractor_selectTrack", (uintptr_t)&AMediaExtractor_selectTrack },
-  { "AMediaExtractor_setDataSource", (uintptr_t)&AMediaExtractor_setDataSource },
-  { "AMediaExtractor_setDataSourceCustom", (uintptr_t)&AMediaExtractor_setDataSourceCustom },
-  { "AMediaExtractor_setDataSourceFd", (uintptr_t)&AMediaExtractor_setDataSourceFd },
-  { "AMediaFormat_delete", (uintptr_t)&AMediaFormat_delete },
-  { "AMediaFormat_getFloat", (uintptr_t)&AMediaFormat_getFloat },
-  { "AMediaFormat_getInt32", (uintptr_t)&AMediaFormat_getInt32 },
-  { "AMediaFormat_getInt64", (uintptr_t)&AMediaFormat_getInt64 },
-  { "AMediaFormat_getString", (uintptr_t)&AMediaFormat_getString },
-  { "AMediaFormat_setInt32", (uintptr_t)&AMediaFormat_setInt32 },
+  { "AMediaCodec_configure", (uintptr_t)&nx_AMediaCodec_configure },
+  { "AMediaCodec_createDecoderByType", (uintptr_t)&nx_AMediaCodec_createDecoderByType },
+  { "AMediaCodec_delete", (uintptr_t)&nx_AMediaCodec_delete },
+  { "AMediaCodec_dequeueInputBuffer", (uintptr_t)&nx_AMediaCodec_dequeueInputBuffer },
+  { "AMediaCodec_dequeueOutputBuffer", (uintptr_t)&nx_AMediaCodec_dequeueOutputBuffer },
+  { "AMediaCodec_flush", (uintptr_t)&nx_AMediaCodec_flush },
+  { "AMediaCodec_getInputBuffer", (uintptr_t)&nx_AMediaCodec_getInputBuffer },
+  { "AMediaCodec_getOutputBuffer", (uintptr_t)&nx_AMediaCodec_getOutputBuffer },
+  { "AMediaCodec_getOutputFormat", (uintptr_t)&nx_AMediaCodec_getOutputFormat },
+  { "AMediaCodec_queueInputBuffer", (uintptr_t)&nx_AMediaCodec_queueInputBuffer },
+  { "AMediaCodec_releaseOutputBuffer", (uintptr_t)&nx_AMediaCodec_releaseOutputBuffer },
+  { "AMediaCodec_setOutputSurface", (uintptr_t)&nx_AMediaCodec_setOutputSurface },
+  { "AMediaCodec_start", (uintptr_t)&nx_AMediaCodec_start },
+  { "AMediaCodec_stop", (uintptr_t)&nx_AMediaCodec_stop },
+  { "AMediaDataSource_delete", (uintptr_t)&nx_AMediaDataSource_delete },
+  { "AMediaDataSource_new", (uintptr_t)&nx_AMediaDataSource_new },
+  { "AMediaDataSource_setClose", (uintptr_t)&nx_AMediaDataSource_setClose },
+  { "AMediaDataSource_setGetSize", (uintptr_t)&nx_AMediaDataSource_setGetSize },
+  { "AMediaDataSource_setReadAt", (uintptr_t)&nx_AMediaDataSource_setReadAt },
+  { "AMediaDataSource_setUserdata", (uintptr_t)&nx_AMediaDataSource_setUserdata },
+  { "AMediaExtractor_advance", (uintptr_t)&nx_AMediaExtractor_advance },
+  { "AMediaExtractor_delete", (uintptr_t)&nx_AMediaExtractor_delete },
+  { "AMediaExtractor_getSampleTime", (uintptr_t)&nx_AMediaExtractor_getSampleTime },
+  { "AMediaExtractor_getSampleTrackIndex", (uintptr_t)&nx_AMediaExtractor_getSampleTrackIndex },
+  { "AMediaExtractor_getTrackCount", (uintptr_t)&nx_AMediaExtractor_getTrackCount },
+  { "AMediaExtractor_getTrackFormat", (uintptr_t)&nx_AMediaExtractor_getTrackFormat },
+  { "AMediaExtractor_new", (uintptr_t)&nx_AMediaExtractor_new },
+  { "AMediaExtractor_readSampleData", (uintptr_t)&nx_AMediaExtractor_readSampleData },
+  { "AMediaExtractor_seekTo", (uintptr_t)&nx_AMediaExtractor_seekTo },
+  { "AMediaExtractor_selectTrack", (uintptr_t)&nx_AMediaExtractor_selectTrack },
+  { "AMediaExtractor_setDataSource", (uintptr_t)&nx_AMediaExtractor_setDataSource },
+  { "AMediaExtractor_setDataSourceCustom", (uintptr_t)&nx_AMediaExtractor_setDataSourceCustom },
+  { "AMediaExtractor_setDataSourceFd", (uintptr_t)&nx_AMediaExtractor_setDataSourceFd },
+  { "AMediaFormat_delete", (uintptr_t)&nx_AMediaFormat_delete },
+  { "AMediaFormat_getFloat", (uintptr_t)&nx_AMediaFormat_getFloat },
+  { "AMediaFormat_getInt32", (uintptr_t)&nx_AMediaFormat_getInt32 },
+  { "AMediaFormat_getInt64", (uintptr_t)&nx_AMediaFormat_getInt64 },
+  { "AMediaFormat_getString", (uintptr_t)&nx_AMediaFormat_getString },
+  { "AMediaFormat_setInt32", (uintptr_t)&nx_AMediaFormat_setInt32 },
   { "AHardwareBuffer_acquire", (uintptr_t)&AHardwareBuffer_acquire },
   { "AHardwareBuffer_describe", (uintptr_t)&AHardwareBuffer_describe },
   { "AHardwareBuffer_release", (uintptr_t)&AHardwareBuffer_release },

@@ -2848,6 +2848,16 @@ static juint field_int(const FakeID *id) {
     if (!strcmp(n, "heightPixels")) return screen_height;
     if (!strcmp(n, "densityDpi"))   return (juint)nx_display_dpi();  /* matches density */
   }
+  /* MediaCodecInfo$CodecCapabilities & MediaFormat constants for Unity VideoMediaMemoryOutput */
+  if (!strcmp(n, "COLOR_FormatYUV420Planar"))     return 19;
+  if (!strcmp(n, "COLOR_FormatYUV420SemiPlanar")) return 21;
+  if (!strcmp(n, "COLOR_FormatYUV420Flexible"))   return 0x7f420888u;
+  if (!strcmp(n, "COLOR_STANDARD_BT709"))         return 1;
+  if (!strcmp(n, "COLOR_STANDARD_BT601_PAL"))     return 2;
+  if (!strcmp(n, "COLOR_STANDARD_BT601_NTSC"))    return 4;
+  if (!strcmp(n, "COLOR_STANDARD_BT2020"))        return 6;
+  if (!strcmp(n, "COLOR_RANGE_FULL"))             return 1;
+  if (!strcmp(n, "COLOR_RANGE_LIMITED"))          return 2;
   return 0;
 }
 

@@ -11,3 +11,4 @@ build_*/
 *.bak*
 *.log
 .env
+third_party/

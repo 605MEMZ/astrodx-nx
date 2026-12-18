@@ -30,9 +30,10 @@ $gpp = "$Devkit\devkitA64\bin\aarch64-none-elf-g++.exe"
 $build = Join-Path $ProjectRoot 'build'
 New-Item -ItemType Directory -Force $build | Out-Null
 
+$ff = Join-Path $ProjectRoot 'third_party\ffmpeg\opt\devkitpro\portlibs\switch'
 $arch = @('-march=armv8-a+crc+crypto', '-mtune=cortex-a57', '-mtp=soft')
 $cflags = @('-c', '-g', '-O2', '-ffunction-sections', '-fPIE', '-D__SWITCH__', '-DLOAD_ADDRESS=0xC0000000',
-    "-I$ProjectRoot\source", "-I$Devkit\libnx\include",
+    "-I$ProjectRoot\source", "-I$ff\include", "-I$Devkit\libnx\include",
     "-I$Devkit\portlibs\switch\include", "-I$Devkit\portlibs\switch\include\SDL2") + $arch
 
 $objs = @()
@@ -47,7 +48,8 @@ Write-Host "compiled $($objs.Count) objects"
 $wraps = @('-Wl,-z,notext', '-Wl,--wrap,free', '-Wl,--wrap,malloc', '-Wl,--wrap,memalign',
     '-Wl,--wrap,calloc', '-Wl,--wrap,realloc')
 & $gpp "-specs=$ProjectRoot\notextrel.specs" -g @arch @wraps @objs -o "$ProjectRoot\astrodx_nx.elf" `
-    "-L$Devkit\portlibs\switch\lib" "-L$Devkit\libnx\lib" `
+    "-L$ff\lib" "-L$Devkit\portlibs\switch\lib" "-L$Devkit\libnx\lib" `
+    -lavformat -lavcodec -lswscale -lswresample -lavutil -ldav1d -lbz2 `
     -lSDL2 -lGLESv2 -lEGL -lglapi -ldrm_nouveau -lpng -lz -lnx -lm
 if ($LASTEXITCODE -ne 0) { throw "link failed" }
 
