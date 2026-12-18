@@ -305,10 +305,10 @@ static size_t g_gpu_live, g_gpu_peak; static unsigned long g_gpu_n, g_gpu_freed;
  * mmap arena and so_load's temp buffers on Unity 6.3. Start at 256 MB;
  * allocations beyond this fall back to plain memalign (see GPUA_MIN), so
  * a smaller arena costs fragmentation resistance, not correctness. */
-#define GPUA_BYTES  ((size_t)256 * 1024 * 1024)   /* contiguous GPU region:
-   observed 927 MB live and still failing at 1024 MB, so the game wants ~1 GB+
-   of GPU buffers. Funded by shrinking the OC pool, which recycling made
-   massively over-provisioned (peak 294 MB of 1280 MB). */
+#define GPUA_BYTES  ((size_t)768 * 1024 * 1024)   /* contiguous GPU region:
+   Unity 6.3 / AstroDX 2.2 allocates 64-85 MB 4096x4096 note skin texture atlases.
+   768 MB contiguous inside the ~2.4 GB newlib heap absorbs them cleanly without
+   fragmenting newlib; gpua_init still steps down in 64 MB increments if tight. */
 #define GPUA_MIN    (64u * 1024)                   /* below this, use newlib */
 static uint8_t  *gpua_base;
 static size_t    gpua_pages;
@@ -396,7 +396,7 @@ static int gpua_owns(const void *p) {
          (const uint8_t *)p < gpua_base + gpua_pages * GPUA_PAGE;
 }
 
-static void gpua_free(void *p) {
+static size_t gpua_free(void *p) {
   size_t i = (size_t)(((uint8_t *)p - gpua_base) / GPUA_PAGE);
   mutexLock(&gpua_lock);
   uint32_t n = (i < gpua_pages) ? gpua_runlen[i] : 0;
@@ -407,6 +407,7 @@ static void gpua_free(void *p) {
     if (i < gpua_hint) gpua_hint = i;
   }
   mutexUnlock(&gpua_lock);
+  return (size_t)n * GPUA_PAGE;
 }
 static void *nx_memalign_inner(size_t al, size_t sz) {
 #if CANARY_ENABLE
@@ -563,7 +564,12 @@ static void nx_free_inner(void *p) {
 #if CANARY_ENABLE
   can_untrack_check(a);
 #endif
-  if (gpua_owns(p)) { gpua_free(p); g_gpu_freed++; return; }
+  if (gpua_owns(p)) {
+    size_t fb = gpua_free(p);
+    if (fb <= g_gpu_live) g_gpu_live -= fb; else g_gpu_live = 0;
+    g_gpu_freed++;
+    return;
+  }
   if ((a & 0xFFF) == 0) {          /* page-aligned => almost certainly a nouveau bo */
     size_t us = malloc_usable_size(p);
     if (us <= g_gpu_live) g_gpu_live -= us; else g_gpu_live = 0;

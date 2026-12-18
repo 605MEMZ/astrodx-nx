@@ -657,14 +657,17 @@ void __libnx_initheap(void) {
    *   temp images, so 640 MB is enough.
    */
   const size_t big_align    = MMAP_ARENA_ALIGN;
-  const size_t newlib_fixed = 896 * MB;   /* GPU arena 640 + ~256 working */
+  const size_t want_arena   = MMAP_ARENA_RESERVE;   /* 512 MB (OC windows absorb PROT_NONE; arena measured ~65 MB) */
   size_t arena_sz = 0;
   size_t fake_heap_size;
 
-  if (size > so_zone + big_align + newlib_fixed + 256 * MB) {
-    size_t avail = size - so_zone - big_align - newlib_fixed;
-    arena_sz = avail & ~(big_align - 1);      /* arena takes everything left */
-    fake_heap_size = newlib_fixed;
+  if (size > so_zone + big_align + want_arena + 512 * MB) {
+    /* Give mmap_arena its exact configured reserve (+ alignment slack) and hand
+     * the entire remaining RAM (~2.4 GB in Title mode) to newlib so GPUA (768 MB)
+     * + OC pool (512 MB) + Mesa/FFmpeg/pthread/zlib (~1.1 GB) have huge headroom. */
+    size_t reserve_tail = so_zone + want_arena + big_align;
+    fake_heap_size = (size - reserve_tail) & ~(size_t)(MB - 1);
+    arena_sz = want_arena;
   } else {
     fake_heap_size = (size > so_zone) ? size - so_zone : size / 2;
     arena_sz = 0;

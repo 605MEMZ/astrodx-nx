@@ -49,7 +49,7 @@
  * 896 is the value this comment has recommended all along = 1.75x the 512 fail
  * point. Anything at or below 512 is KNOWN to fail -- do not "compromise" at
  * 400. Paid for by right-sizing OC_POOL_BYTES below. */
-#define MMAP_ARENA_RESERVE  ((size_t)896 * 1024 * 1024)
+#define MMAP_ARENA_RESERVE  ((size_t)512 * 1024 * 1024)
 
 // Stack-region overcommit (OC) arena (see libc_shim.c): PROT_NONE reservations
 // held in a stack-region window, committed pages backed from a small heap pool.
@@ -140,7 +140,7 @@
 /* Bump when shipping. Printed at compile time (#pragma message in main.c)
  * and at boot, so a stale source tree is obvious from either the build
  * output or debug.log. */
-#define PHI_SRC_REV   "astrodx-u6-p9"
+#define PHI_SRC_REV   "astrodx-u6-p10"
 
 /* ---- Android package name -- VERIFY THIS AGAINST YOUR APK -----------------
  * Returned by our fake getPackageName(). Unity surfaces it as
