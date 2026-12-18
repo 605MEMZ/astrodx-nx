@@ -938,6 +938,7 @@ static void col_trace(const char *op, const char *path, long a, long r) {
   }
 }
 int open_fake(const char *path, int flags, ...) {
+  if (!path || !path[0]) { errno = ENOENT; return -1; }
   char pb[768];
   path = dev_path(path, pb, sizeof pb);
   path = casetest_redirect(path);
@@ -1084,6 +1085,7 @@ static void convert_stat(const struct stat *in, struct bionic_stat *out, const c
 }
 
 int stat_fake(const char *path, struct bionic_stat *st) {
+  if (!path || !path[0]) { errno = ENOENT; return -1; }
   char pb[768];
   path = dev_path(path, pb, sizeof pb);
 #if PHI_ASSET_PACK
@@ -1166,6 +1168,9 @@ volatile unsigned long long g_readdir_calls = 0, g_readdir_ns = 0, g_opendir_cal
 void *opendir_fake(const char *path) {
   __atomic_add_fetch(&g_opendir_calls, 1, __ATOMIC_RELAXED);
   static int _ol = 0; if (_ol < 24) { _ol++; debugPrintf("[dir] opendir %s\n", path ? path : "(null)"); }
+  if (!path || !path[0]) { errno = ENOENT; return NULL; }
+  char pb[768];
+  path = dev_path(path, pb, sizeof pb);
   const char *prel = nx_pack_relpath(path);   /* packed dirs first */
   void *pd = prel ? asset_pack_opendir_path(prel) : NULL;
   if (pd) { if (_ol <= 24) debugPrintf("[dir]   -> pack ok\n"); return pd; }
@@ -2502,6 +2507,7 @@ FILE *fmemopen_locked(void *buf, size_t n, const char *mode) {
 // a buffered fopen for the big .mvgl archives: the engine issues many small
 // reads/seeks and the fsdev round-trips dominate without a large buffer.
 FILE *fopen_fake(const char *path, const char *mode) {
+  if (!path || !path[0]) { errno = ENOENT; return NULL; }
   char pb[768];
   /* Log EVERY fopen (bounded). The previous version only logged paths under
    * /Data/, which left one gap wide enough to hide the whole problem: if the

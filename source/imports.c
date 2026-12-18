@@ -766,6 +766,7 @@ extern int rmdir_fake(const char *path);
 extern int remove_fake(const char *path);
 
 static int access_impl(const char *path, int mode) {
+  if (!path || !path[0]) { errno = ENOENT; return -1; }
   /* Managed code probes "/switch/astrodx2022/..." (device-less, see
    * managed_path), while raw newlib needs the "sdmc:" prefix and answers ENOENT
    * -- which makes File.Exists() false for every file the game owns. Map the path
