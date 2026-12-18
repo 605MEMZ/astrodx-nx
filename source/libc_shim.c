@@ -1595,6 +1595,36 @@ static OcWin *oc_win_of(void *addr) {
 }
 static int oc_contains(void *addr) { return oc_win_of(addr) != NULL; }
 
+/* Verify [W->base + start_pg*4K, +cnt*4K) is actually MemType_Unmapped in the
+ * kernel page table. On 36-bit NSP forwarders (StackRegion @ 0x8000000), the
+ * Horizon kernel drops 4 KB MemType_ThreadLocal pages directly inside
+ * StackRegion when threads are created (bypassing userspace virtmem
+ * reservations). Mark any kernel-occupied pages permanently used so we skip
+ * polluted slots instead of colliding with rc=0xd401 in svcMapMemory. */
+static int oc_range_unmapped_or_mark(OcWin *W, size_t start_pg, size_t cnt) {
+  u64 base = (u64)(uintptr_t)W->base;
+  u64 cur  = base + (u64)start_pg * MMAP_PAGE;
+  u64 end  = cur + (u64)cnt * MMAP_PAGE;
+  int clean = 1;
+  while (cur < end) {
+    MemoryInfo mi; u32 pi;
+    if (R_FAILED(svcQueryMemory(&mi, &pi, cur))) return 0;
+    u64 seg_end = mi.addr + mi.size;
+    if (seg_end <= cur) return 0;
+    if (mi.type != MemType_Unmapped) {
+      clean = 0;
+      u64 m0 = (cur > base) ? cur : base;
+      u64 m1 = (seg_end < end) ? seg_end : end;
+      size_t p0 = (size_t)((m0 - base) / MMAP_PAGE);
+      size_t p1 = (size_t)((m1 - base + MMAP_PAGE - 1) / MMAP_PAGE);
+      if (p1 > W->pages) p1 = W->pages;
+      for (size_t p = p0; p < p1; p++) W->used[p] = 1;
+    }
+    cur = seg_end;
+  }
+  return clean;
+}
+
 // Reserve address space in the OC window. Mirrors mmap_arena_alloc_locked's
 // 256MB-aligned tail-overflow so Unity's 511MB over-map nets one 256MB slot.
 // caller holds g_mmap_lock.
@@ -1607,7 +1637,7 @@ static void *oc_alloc_locked(size_t len, size_t *got) {
     OcWin *W = &oc_win[w];
     for (size_t i = 0; i + need <= W->pages; i += step) {
       size_t run = 0; while (run < need && !W->used[i + run]) run++;
-      if (run == need) {
+      if (run == need && oc_range_unmapped_or_mark(W, i, need)) {
         for (size_t k = 0; k < need; k++) W->used[i + k] = 1;
         *got = need * MMAP_PAGE; return W->base + i * MMAP_PAGE;
       }
@@ -1619,7 +1649,7 @@ static void *oc_alloc_locked(size_t len, size_t *got) {
       if (i + need <= W->pages) continue;
       size_t avail = W->pages - i; if (avail < kept) continue;
       size_t run = 0; while (run < avail && !W->used[i + run]) run++;
-      if (run == avail) {
+      if (run == avail && oc_range_unmapped_or_mark(W, i, avail)) {
         for (size_t k = 0; k < avail; k++) W->used[i + k] = 1;
         *got = avail * MMAP_PAGE; return W->base + i * MMAP_PAGE;
       }

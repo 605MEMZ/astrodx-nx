@@ -551,14 +551,13 @@ static void *oc_find_stack_window(size_t want, size_t *out_size) {
   u64 aligned = (best_a + (MMAP_ARENA_ALIGN - 1)) & ~(MMAP_ARENA_ALIGN - 1);
   if (aligned >= best_a + best_l) return NULL;
   u64 avail = ((best_a + best_l) - aligned) & ~(MMAP_ARENA_ALIGN - 1);
-  /* Always leave at least 192 MB of contiguous unreserved StackRegion VA for
-   * libnx threadCreate() (8 MB engine stack + ~50 Unity/IL2CPP/BASS worker
-   * stacks). Without this, unfavorable ASLR layouts starve virtmemFindStack
-   * and cause intermittent black-screen hangs at boot (especially via HOME
-   * NSP forwarders, which randomize ASLR on every launch). */
-  const u64 keep = (u64)192 << 20;
-  if (avail > keep + MMAP_ARENA_ALIGN) avail -= keep;
-  else if (avail > MMAP_ARENA_ALIGN)   avail  = MMAP_ARENA_ALIGN;
+  /* Guarantee at least 96 MB of unreserved StackRegion VA for libnx
+   * threadCreate() (~35 MB needed for engine + Unity/IL2CPP/BASS threads),
+   * while preserving maximum OC window capacity when alignment/holes already
+   * leave >= 96 MB free. */
+  const u64 min_free = (u64)96 << 20;
+  if (avail + (u64)g_oc_win2_sz + min_free > ssize && avail > MMAP_ARENA_ALIGN)
+    avail -= MMAP_ARENA_ALIGN;
   if (!avail) return NULL;
   if (avail > want) avail = want;
   *out_size = avail;
