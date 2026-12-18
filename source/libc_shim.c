@@ -644,6 +644,22 @@ static void mkdir_parents(const char *filepath) {
 /* Unity derives writable paths from the Java side WITHOUT the "sdmc:" device
  * prefix, and also asks for some files relatively. This loader deliberately
  * skips chdir(), so both forms must be resolved here. */
+/* Normalize an sdmc: path in-place: collapse redundant "//" after the device
+ * prefix and strip trailing "/" (except bare "sdmc:/"). Horizon's fsFs* calls
+ * (especially fsFsRenameDirectory / fsFsDeleteDirectory) reject trailing or
+ * doubled slashes with an unmapped Result that libnx turns into errno=EIO. */
+static void normalize_sdmc_path(char *buf) {
+  if (!buf || strncmp(buf, "sdmc:", 5) != 0) return;
+  char *start = buf + 5;
+  char *r = start, *w = start;
+  while (*r) {
+    if (*r == '/' && w > start && w[-1] == '/') { r++; continue; }
+    *w++ = *r++;
+  }
+  while (w > start + 1 && w[-1] == '/') w--;
+  *w = '\0';
+}
+
 static const char *dev_path(const char *p, char *buf, size_t n) {
   if (!p || !*p) return p;
   if (strchr(p, ':')) {
@@ -653,32 +669,59 @@ static const char *dev_path(const char *p, char *buf, size_t n) {
      * Addressables catalog reads as empty ("No Locales were available") and the
      * game parks on its splash with only a background drawn. */
     const char *bang = strstr(p, "!/");
-    if (bang) { snprintf(buf, n, "%s/%s", nx_root(), bang + 2); return buf; }
+    if (bang) {
+      snprintf(buf, n, "%s/%s", nx_root(), bang + 2);
+      normalize_sdmc_path(buf);
+      return buf;
+    }
+    if (!strncmp(p, "sdmc:", 5)) {
+      snprintf(buf, n, "%s", p);
+      normalize_sdmc_path(buf);
+      return buf;
+    }
     return p;
   }
   if (p[0] == '/') {
-    if (!strncmp(p, "/switch", 7)) { snprintf(buf, n, "sdmc:%s", p); return buf; }
+    if (!strncmp(p, "/switch", 7)) {
+      snprintf(buf, n, "sdmc:%s", p);
+      normalize_sdmc_path(buf);
+      return buf;
+    }
+    const char *rnv = nx_root_nodev();
+    if (rnv && rnv[0] == '/') {
+      size_t rl = strlen(rnv);
+      if (!strncmp(p, rnv, rl) && (p[rl] == '/' || p[rl] == '\0')) {
+        snprintf(buf, n, "sdmc:%s", p);
+        normalize_sdmc_path(buf);
+        return buf;
+      }
+    }
     if (!strcmp(p, "/etc/fonts.xml")) {
       snprintf(buf, n, "%s/sysfonts/fonts.xml", nx_root());
+      normalize_sdmc_path(buf);
       return buf;
     }
     if (!strcmp(p, "/system/fonts")) {
       snprintf(buf, n, "%s/sysfonts", nx_root());
+      normalize_sdmc_path(buf);
       return buf;
     }
     if (!strncmp(p, "/system/fonts/", 14)) {
       snprintf(buf, n, "%s/sysfonts/%s", nx_root(), p + 14);
+      normalize_sdmc_path(buf);
       return buf;
     }
     /* Same StreamingAssets path after Unity strips the jar prefix:
      *   [io] open(/assets/aa/settings.json) -> -1 */
     if (!strncmp(p, "/assets/", 8) || !strcmp(p, "/assets")) {
       snprintf(buf, n, "%s/%s", nx_root(), p + 1);
+      normalize_sdmc_path(buf);
       return buf;
     }
     return p;
   }
   snprintf(buf, n, "%s/%s", nx_root(), p);
+  normalize_sdmc_path(buf);
   return buf;
 }
 
@@ -742,15 +785,138 @@ int remove_fake(const char *path) {
   return remove(dev_path(path, pb, sizeof pb));
 }
 
+/* Copy a single file or directory tree from src -> dst (both already dev_path'd).
+ * Used as a fallback when Horizon's fsFsRenameDirectory/fsFsRenameFile fails with
+ * EIO/EXDEV/EACCES/EBUSY (e.g. FAT/HOS rename quirks during level extraction). */
+static int nx_copy_file_raw(const char *src, const char *dst) {
+  int in = open(src, O_RDONLY);
+  if (in < 0) return -1;
+  mkdir_parents(dst);
+  int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  if (out < 0) { int e = errno; close(in); errno = e; return -1; }
+  char *buf = (char *)malloc(65536);
+  if (!buf) { close(in); close(out); errno = ENOMEM; return -1; }
+  int rc = 0;
+  for (;;) {
+    ssize_t n = read(in, buf, 65536);
+    if (n == 0) break;
+    if (n < 0) { rc = -1; break; }
+    ssize_t off = 0;
+    while (off < n) {
+      ssize_t w = write(out, buf + off, (size_t)(n - off));
+      if (w <= 0) { rc = -1; break; }
+      off += w;
+    }
+    if (rc != 0) break;
+  }
+  int saved_err = errno;
+  free(buf);
+  close(in);
+  close(out);
+  if (rc != 0) errno = saved_err;
+  return rc;
+}
+
+static int nx_copy_tree_raw(const char *src, const char *dst, int depth) {
+  if (depth > 16) { errno = ELOOP; return -1; }
+  struct stat st;
+  if (stat(src, &st) != 0) return -1;
+  if (!S_ISDIR(st.st_mode)) return nx_copy_file_raw(src, dst);
+  mkdir_p_dir(dst);
+  DIR *d = opendir(src);
+  if (!d) return -1;
+  struct dirent *e;
+  int rc = 0;
+  while ((e = readdir(d)) != NULL) {
+    if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+    char cs[768], cd[768];
+    snprintf(cs, sizeof cs, "%s/%s", src, e->d_name);
+    snprintf(cd, sizeof cd, "%s/%s", dst, e->d_name);
+    if (nx_copy_tree_raw(cs, cd, depth + 1) != 0) { rc = -1; break; }
+  }
+  closedir(d);
+  return rc;
+}
+
+static void nx_rm_tree_raw(const char *path, int depth) {
+  if (depth > 16) return;
+  struct stat st;
+  if (stat(path, &st) != 0) return;
+  if (!S_ISDIR(st.st_mode)) { unlink(path); return; }
+  DIR *d = opendir(path);
+  if (d) {
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+      if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+      char c[768];
+      snprintf(c, sizeof c, "%s/%s", path, e->d_name);
+      nx_rm_tree_raw(c, depth + 1);
+    }
+    closedir(d);
+  }
+  rmdir(path);
+}
+
 int rename_fake(const char *from, const char *to) {
   char fb[768], tb[768];
   const char *f2 = dev_path(from, fb, sizeof fb);
   const char *t2 = dev_path(to,   tb, sizeof tb);
-  int r = rename(f2 ? f2 : "", t2 ? t2 : "");
-  static int _rn = 0;
-  if (_rn < 24) { _rn++;
-    debugPrintf("[dir] rename %s -> %s : %d%s\n", from ? from : "(null)",
-                to ? to : "(null)", r, r ? " *** FAILED ***" : ""); }
+  if (!f2 || !*f2 || !t2 || !*t2) { errno = EINVAL; return -1; }
+  if (!strcmp(f2, t2)) return 0;
+
+  /* Ensure destination parent exists (matches Android/Linux flows where parent
+   * dir creation may race or be omitted, and FAT/HOS fails instead). */
+  mkdir_parents(t2);
+
+  int r = rename(f2, t2);
+  int e = (r != 0) ? errno : 0;
+
+  /* POSIX rename() overwrites an existing destination file or empty directory;
+   * Switch FAT/HOS fsFsRenameFile/fsFsRenameDirectory fails with EEXIST/EIO. */
+  if (r != 0) {
+    struct stat sf, st;
+    if (stat(f2, &sf) == 0 && stat(t2, &st) == 0) {
+      if (!S_ISDIR(sf.st_mode) && !S_ISDIR(st.st_mode)) {
+        unlink(t2);
+        r = rename(f2, t2);
+        e = (r != 0) ? errno : 0;
+      } else if (S_ISDIR(sf.st_mode) && S_ISDIR(st.st_mode)) {
+        if (rmdir(t2) == 0) {
+          r = rename(f2, t2);
+          e = (r != 0) ? errno : 0;
+        }
+      }
+    }
+  }
+
+  /* Fallback: if Horizon fsFsRenameDirectory/File still failed (e.g. EIO from
+   * target lock or FS quirk while moving extracted level folders), copy+remove. */
+  int used_fb = 0;
+  if (r != 0 && (e == EIO || e == EXDEV || e == EACCES || e == EBUSY)) {
+    struct stat sf;
+    if (stat(f2, &sf) == 0) {
+      if (nx_copy_tree_raw(f2, t2, 0) == 0) {
+        nx_rm_tree_raw(f2, 0);
+        r = 0;
+        e = 0;
+        used_fb = 1;
+      } else {
+        e = errno;
+      }
+    }
+  }
+
+  static int _rn = 0, _rn_ext = 0;
+  int interesting = (from && (strstr(from, "temp-") || strstr(from, "Liftoff") || strstr(from, "failed-installs") || strstr(from, "levels"))) ||
+                    (to   && (strstr(to,   "temp-") || strstr(to,   "Liftoff") || strstr(to,   "failed-installs") || strstr(to,   "levels")));
+  if (_rn < 24 || (interesting && _rn_ext < 64) || used_fb) {
+    if (interesting) _rn_ext++; else _rn++;
+    debugPrintf("[dir] rename %s -> %s : %d (errno=%d%s)%s\n",
+                from ? from : "(null)", to ? to : "(null)", r, e,
+                used_fb ? " copy+rm-fallback" : "",
+                r ? " *** FAILED ***" : "");
+  }
+  if (r != 0) errno = e;
   return r;
 }
 
@@ -1041,7 +1207,11 @@ int openat_fake(int dirfd, const char *path, int flags, ...) {
   // creation and basename fallback all apply (some libc paths route open->openat).
   return open_fake(path, flags, mode);
 }
-int unlinkat_fake(int dirfd, const char *path, int flags) { (void)dirfd; (void)flags; return unlink(path); }
+int unlinkat_fake(int dirfd, const char *path, int flags) {
+  (void)dirfd;
+  if (flags & 0x200) return rmdir_fake(path); /* Linux AT_REMOVEDIR = 0x200 */
+  return unlink_fake(path);
+}
 
 // ---------------------------------------------------------------------------
 // struct stat conversion (bionic aarch64 layout)
@@ -1195,30 +1365,32 @@ int closedir_fake(void *dirp) {
   return closedir((DIR *)dirp);
 }
 void *readdir_fake(void *dirp) {
-  static struct bionic_dirent out; // not thread-safe (matches bionic readdir)
+  static struct bionic_dirent outs[16];
+  static volatile unsigned out_idx = 0;
+  struct bionic_dirent *out = &outs[__atomic_fetch_add(&out_idx, 1, __ATOMIC_RELAXED) & 15u];
   if (asset_pack_dir_is(dirp)) {              /* packed directory iterator */
     __atomic_add_fetch(&g_readdir_calls, 1, __ATOMIC_RELAXED);
-    memset(&out, 0, sizeof(out));
-    const char *nm = asset_pack_readdir_path(dirp, &out.d_type, &out.d_ino);
+    memset(out, 0, sizeof(*out));
+    const char *nm = asset_pack_readdir_path(dirp, &out->d_type, &out->d_ino);
     if (!nm) return NULL;
-    out.d_reclen = sizeof(out);
-    snprintf(out.d_name, sizeof(out.d_name), "%s", nm);
+    out->d_reclen = sizeof(*out);
+    snprintf(out->d_name, sizeof(out->d_name), "%s", nm);
     { static int _rl = 0;
       if (_rl < 48) { _rl++;
-        debugPrintf("[dir]   entry type=%u %s\n", out.d_type, out.d_name); } }
-    return &out;
+        debugPrintf("[dir]   entry type=%u %s\n", out->d_type, out->d_name); } }
+    return out;
   }
   uint64_t __rt = armGetSystemTick();
   struct dirent *e = readdir((DIR *)dirp);
   __atomic_add_fetch(&g_readdir_ns, armTicksToNs(armGetSystemTick() - __rt), __ATOMIC_RELAXED);
   __atomic_add_fetch(&g_readdir_calls, 1, __ATOMIC_RELAXED);
   if (!e) return NULL;
-  memset(&out, 0, sizeof(out));
-  out.d_ino = e->d_ino;
-  out.d_reclen = sizeof(out);
-  out.d_type = e->d_type;
-  snprintf(out.d_name, sizeof(out.d_name), "%s", e->d_name);
-  return &out;
+  memset(out, 0, sizeof(*out));
+  out->d_ino = e->d_ino;
+  out->d_reclen = sizeof(*out);
+  out->d_type = e->d_type;
+  snprintf(out->d_name, sizeof(out->d_name), "%s", e->d_name);
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -2936,15 +3108,24 @@ char *getenv_fake(const char *name) {
   }
   return getenv(name);
 }
-// Report a Unix-rooted cwd ("/switch/zookeeper", no "sdmc:") so managed Path
-// APIs don't treat it as relative in Path.Combine. newlib's *internal* cwd is
-// unchanged, so relative file resolution still works via the default device.
+// Report the Unix-rooted game directory ("/switch/astrodx220", no "sdmc:") so
+// managed Path.GetFullPath() / Directory.GetCurrentDirectory() resolve relative
+// paths under the game root rather than "/" (main.c skips chdir() because
+// libnx fsdev_chdir() crashes on this firmware).
 char *getcwd_fake(char *buf, size_t size) {
-  char *r = getcwd(buf, size);
-  if (!r) return r;
-  const char *c = strchr(r, ':');
-  if (c && c[1] == '/') memmove(r, c + 1, strlen(c + 1) + 1);  // drop "sdmc:"
-  return r;
+  const char *root = managed_path(GAME_HOME);
+  if (!root || !root[0]) root = "/";
+  size_t need = strlen(root) + 1;
+  if (!buf) {
+    size_t alloc_sz = (size > need) ? size : need;
+    buf = (char *)malloc(alloc_sz);
+    if (!buf) { errno = ENOMEM; return NULL; }
+    memcpy(buf, root, need);
+    return buf;
+  }
+  if (size < need) { errno = ERANGE; return NULL; }
+  memcpy(buf, root, need);
+  return buf;
 }
 int getrusage_fake(int who, void *usage) { (void)who; if (usage) memset(usage, 0, 144); return 0; }
 

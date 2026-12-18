@@ -469,7 +469,7 @@ void *unity_dispatch_object(void *recv, const void *id_, va_list va){ const stru
   }
   if (has(cls,"content/Context")){
     /* path getters -> our staged dir, so engine fopen()s land on the SD card */
-    if (has(m,"getFilesDir")||has(m,"getCacheDir")||has(m,"getDataDir")||has(m,"getExternalFilesDir"))
+    if (has(m,"getFilesDir")||has(m,"getCacheDir")||has(m,"getDataDir")||has(m,"getExternalFilesDir")||has(m,"getExternalCacheDir"))
       return jni_make_object("File");                 /* File.getAbsolutePath -> g_root below */
     if (has(m,"getPackageName")) return jni_make_string(GAME_PACKAGE);
     if (has(m,"getPackageCodePath")||has(m,"getPackageResourcePath")) return jni_make_string(managed_root());

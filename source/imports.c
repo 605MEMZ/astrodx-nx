@@ -818,12 +818,12 @@ static int uname_fake(void *buf) { if (buf) memset(buf, 0, 390); return 0; }
 static long sysconf_pass(int n) { return sysconf_fake(n); }
 static char *g_tzname_fake[2] = { (char *)"UTC", (char *)"UTC" };
 static int readlink_stub(const char *p, char *b, size_t n) { (void)p; (void)b; (void)n; errno = EINVAL; return -1; }
-static int link_stub(const char *a, const char *b) { (void)a; (void)b; return -1; }
-static int symlink_stub(const char *a, const char *b) { (void)a; (void)b; return -1; }
+static int link_stub(const char *a, const char *b) { (void)a; (void)b; errno = EPERM; return -1; }
+static int symlink_stub(const char *a, const char *b) { (void)a; (void)b; errno = EPERM; return -1; }
 static int fchmod_stub(int fd, int m) { (void)fd; (void)m; return 0; }
 static int fchmodat_stub(int d, const char *p, int m, int f) { (void)d; (void)p; (void)m; (void)f; return 0; }
 static int utimensat_stub(int d, const char *p, const void *t, int f) { (void)d; (void)p; (void)t; (void)f; return 0; }
-static long sendfile_stub(int o, int i, long *off, size_t c) { (void)o; (void)i; (void)off; (void)c; return -1; }
+static long sendfile_stub(int o, int i, long *off, size_t c) { (void)o; (void)i; (void)off; (void)c; errno = EINVAL; return -1; }
 static void *fdopendir_stub(int fd) { (void)fd; return NULL; }
 static char *inet_ntoa_stub(uint32_t in) { (void)in; static char s[] = "0.0.0.0"; return s; }
 /* _exit must terminate immediately. __libnx_exit routes through
