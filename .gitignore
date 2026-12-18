@@ -1,0 +1,13 @@
+# Build artifacts and binaries -- never commit these.
+build/
+build_*/
+*.o
+*.elf
+*.nro
+*.nacp
+*.map
+
+# Editor / backup / log clutter
+*.bak*
+*.log
+.env
