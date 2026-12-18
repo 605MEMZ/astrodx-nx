@@ -1772,6 +1772,89 @@ void *nx_extra_dlsym(void *handle, const char *symbol) {
   return (void *)so_try_find_addr_rx(&extra_mods[idx], symbol);
 }
 
+static void wr_be16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+static void wr_be32(uint8_t *p, uint32_t v) {
+  p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16);
+  p[2] = (uint8_t)(v >> 8);  p[3] = (uint8_t)v;
+}
+static uint16_t rd_be16(const uint8_t *p) { return (uint16_t)(((uint16_t)p[0] << 8) | p[1]); }
+static uint32_t rd_be32(const uint8_t *p) {
+  return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+/* Write a copy of a Switch shared TrueType font with a newly appended SFNT
+ * 'name' table reporting the exact family/style AstroDX's DynamicOS TMP
+ * FontAssets look for ("Noto Sans CJK JP" / "Regular" and "Black"). */
+static int nx_write_ttf_renamed(const char *out_path, const void *ttf_data, size_t ttf_size,
+                                const char *family, const char *style,
+                                const char *fullname, const char *psname) {
+  const uint8_t *src = (const uint8_t *)ttf_data;
+  if (!src || ttf_size < 12) return 0;
+  uint16_t num_tables = rd_be16(src + 4);
+  size_t hdr_size = 12u + (size_t)num_tables * 16u;
+  if (num_tables == 0 || num_tables > 64 || hdr_size > ttf_size) return 0;
+
+  uint8_t hdr[12 + 64 * 16];
+  memcpy(hdr, src, hdr_size);
+  int name_idx = -1;
+  for (int i = 0; i < (int)num_tables; i++) {
+    if (memcmp(hdr + 12 + i * 16, "name", 4) == 0) { name_idx = i; break; }
+  }
+  if (name_idx < 0) return 0;
+
+  /* Build minimal format-0 'name' table with 6 Windows UTF-16BE records
+   * (nameIDs 1, 2, 4, 6, 16, 17 in ascending order). */
+  const uint16_t ids[6] = { 1, 2, 4, 6, 16, 17 };
+  const char *strs[6] = { family, style, fullname, psname, family, style };
+  uint8_t name_tbl[1024];
+  memset(name_tbl, 0, sizeof name_tbl);
+  const uint16_t count = 6;
+  const uint16_t str_off = (uint16_t)(6 + count * 12);
+  wr_be16(name_tbl + 0, 0);
+  wr_be16(name_tbl + 2, count);
+  wr_be16(name_tbl + 4, str_off);
+  uint16_t cur_s = 0;
+  for (int i = 0; i < count; i++) {
+    size_t slen = strlen(strs[i]);
+    uint16_t blen = (uint16_t)(slen * 2);
+    if ((size_t)str_off + cur_s + blen + 4 > sizeof name_tbl) return 0;
+    uint8_t *rec = name_tbl + 6 + i * 12;
+    wr_be16(rec + 0, 3);        /* platformID = Windows */
+    wr_be16(rec + 2, 1);        /* encodingID = Unicode BMP */
+    wr_be16(rec + 4, 0x0409);   /* languageID = en-US */
+    wr_be16(rec + 6, ids[i]);
+    wr_be16(rec + 8, blen);
+    wr_be16(rec + 10, cur_s);
+    uint8_t *dst = name_tbl + str_off + cur_s;
+    for (size_t k = 0; k < slen; k++) {
+      dst[k * 2 + 0] = 0;
+      dst[k * 2 + 1] = (uint8_t)strs[i][k];
+    }
+    cur_s = (uint16_t)(cur_s + blen);
+  }
+  uint32_t name_len = (uint32_t)str_off + (uint32_t)cur_s;
+  uint32_t name_padded = (name_len + 3u) & ~3u;
+  uint32_t csum = 0;
+  for (uint32_t off = 0; off < name_padded; off += 4) csum += rd_be32(name_tbl + off);
+
+  uint32_t pad_bytes = (uint32_t)((4u - (ttf_size & 3u)) & 3u);
+  uint32_t new_off = (uint32_t)(ttf_size + pad_bytes);
+  uint8_t *ntab = hdr + 12 + name_idx * 16;
+  wr_be32(ntab + 4, csum);
+  wr_be32(ntab + 8, new_off);
+  wr_be32(ntab + 12, name_len);
+
+  FILE *fp = fopen(out_path, "wb");
+  if (!fp) return 0;
+  fwrite(hdr, 1, hdr_size, fp);
+  fwrite(src + hdr_size, 1, ttf_size - hdr_size, fp);
+  static const uint8_t zpad[4] = { 0, 0, 0, 0 };
+  if (pad_bytes) fwrite(zpad, 1, pad_bytes, fp);
+  fwrite(name_tbl, 1, name_padded, fp);
+  fclose(fp);
+  return 1;
+}
+
 static void nx_init_system_fonts(void) {
   char dir[640], fpath[768];
   snprintf(dir, sizeof dir, "%s/sysfonts", DATA_ROOT);
@@ -1789,6 +1872,14 @@ static void nx_init_system_fonts(void) {
     struct stat st;
     snprintf(fpath, sizeof fpath, "%s/%s", dir, kFonts[i].name);
     if (stat(fpath, &st) != 0 || st.st_size <= 0) { need_pl = 1; break; }
+  }
+  {
+    struct stat st1, st2;
+    char p1[768], p2[768];
+    snprintf(p1, sizeof p1, "%s/NotoSansCJK-Regular.ttf", dir);
+    snprintf(p2, sizeof p2, "%s/NotoSansCJK-Black.ttf", dir);
+    if (stat(p1, &st1) != 0 || st1.st_size <= 0 || stat(p2, &st2) != 0 || st2.st_size <= 0)
+      need_pl = 1;
   }
   if (need_pl) {
     Result rc = plInitialize(PlServiceType_User);
@@ -1810,6 +1901,33 @@ static void nx_init_system_fonts(void) {
           }
         }
       }
+      /* AstroDX 2.2's CJK TMP_FontAssets are DynamicOS fonts looking up
+       * family="Noto Sans CJK JP" style="Regular"/"Black". Emit renamed copies
+       * of Switch's Simplified Chinese shared font so TMP matches both! */
+      PlFontData sc;
+      memset(&sc, 0, sizeof sc);
+      if (R_SUCCEEDED(plGetSharedFontByType(&sc, PlSharedFontType_ChineseSimplified)) &&
+          sc.address && sc.size > 0) {
+        struct stat st;
+        snprintf(fpath, sizeof fpath, "%s/NotoSansCJK-Regular.ttf", dir);
+        if (stat(fpath, &st) != 0 || st.st_size <= 0) {
+          if (nx_write_ttf_renamed(fpath, sc.address, sc.size,
+                                   "Noto Sans CJK JP", "Regular",
+                                   "Noto Sans CJK JP Regular", "NotoSansCJKjp-Regular")) {
+            extracted++;
+            debugPrintf("[font] created NotoSansCJK-Regular.ttf (renamed SC shared font)\n");
+          }
+        }
+        snprintf(fpath, sizeof fpath, "%s/NotoSansCJK-Black.ttf", dir);
+        if (stat(fpath, &st) != 0 || st.st_size <= 0) {
+          if (nx_write_ttf_renamed(fpath, sc.address, sc.size,
+                                   "Noto Sans CJK JP", "Black",
+                                   "Noto Sans CJK JP Black", "NotoSansCJKjp-Black")) {
+            extracted++;
+            debugPrintf("[font] created NotoSansCJK-Black.ttf (renamed SC shared font)\n");
+          }
+        }
+      }
       plExit();
       debugPrintf("[font] Switch shared fonts ready (%d newly extracted)\n", extracted);
     } else {
@@ -1823,11 +1941,11 @@ static void nx_init_system_fonts(void) {
       "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
       "<familyset version=\"22\">\n"
       "  <family name=\"sans-serif\">\n"
-      "    <font weight=\"400\" style=\"normal\">SwitchStandard.ttf</font>\n"
+      "    <font weight=\"400\" style=\"normal\">NotoSansCJK-Regular.ttf</font>\n"
+      "    <font weight=\"900\" style=\"normal\">NotoSansCJK-Black.ttf</font>\n"
       "  </family>\n"
       "  <family lang=\"zh-Hans\">\n"
-      "    <font weight=\"400\" style=\"normal\">SwitchChineseSimplified.ttf</font>\n"
-      "    <font weight=\"400\" style=\"normal\">SwitchExtChineseSimplified.ttf</font>\n"
+      "    <font weight=\"400\" style=\"normal\">NotoSansCJK-Regular.ttf</font>\n"
       "  </family>\n"
       "  <family lang=\"zh-Hant\">\n"
       "    <font weight=\"400\" style=\"normal\">SwitchChineseTraditional.ttf</font>\n"

@@ -17,7 +17,7 @@
 
 // The engine + libc++ + il2cpp heap need a generous newlib heap; the rest of
 // system memory is handed to the .so loader (see __libnx_initheap).
-#define MEMORY_MB 768
+#define MEMORY_MB 1280
 
 // Anonymous-mmap arena. Unity reserves big region-aligned pools by over-mmapping
 // then munmapping the unaligned head/tail. We back anonymous mmaps from a
@@ -103,7 +103,7 @@
  * whole 64 MB, so the commit pool has to cover several pools at once. 384 MB is
  * measured headroom, and the step-down ladder below still shrinks it if the
  * newlib heap cannot spare it. */
-#define OC_POOL_BYTES       ((size_t)384 * 1024 * 1024)   // commit-pool (touched pages only)
+#define OC_POOL_BYTES       ((size_t)512 * 1024 * 1024)   // commit-pool (touched pages only)
 #define OC_POOL_MIN_BYTES   ((size_t)64 * 1024 * 1024)   // ladder floor; below the
                                                           // 551 MB live high-water there
                                                           // is no point continuing
@@ -140,7 +140,7 @@
 /* Bump when shipping. Printed at compile time (#pragma message in main.c)
  * and at boot, so a stale source tree is obvious from either the build
  * output or debug.log. */
-#define PHI_SRC_REV   "astrodx-u6-p8"
+#define PHI_SRC_REV   "astrodx-u6-p9"
 
 /* ---- Android package name -- VERIFY THIS AGAINST YOUR APK -----------------
  * Returned by our fake getPackageName(). Unity surfaces it as

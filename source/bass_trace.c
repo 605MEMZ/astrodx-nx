@@ -144,6 +144,18 @@ static int   w_channelpause(uint32_t h) {
   return r;
 }
 static int   w_channelsetattribute(uint32_t h, uint32_t attrib, float v) {
+  /* AstroDX 2.2 sets BASS_ATTRIB_NOBUFFER (5) = 1.0 on the main mixer
+   * 0x80000001 when entering gameplay, which switches BASS out of its buffered
+   * OpenSL ring and deadlocks/stalls the SDL audio callback on Switch (freezing
+   * BASS_ChannelGetPosition and stopping both music and notes). Ignore
+   * NOBUFFER=1 and report success so the mixer keeps running smoothly. */
+  if (attrib == 5u && v != 0.0f && ((h & 0xf0000000u) == 0x80000000u)) {
+    static int nb_n = 0;
+    if (nb_n++ < 8)
+      debugPrintf("[bass] BASS_ChannelSetAttribute(0x%x,NOBUFFER,%.3f) -> ignored (keeping buffered mixer)\n",
+                  h, (double)v);
+    return 1;
+  }
   int r = B.channelsetattribute ? B.channelsetattribute(h, attrib, v) : 0;
   static int sfx_n = 0, str_n = 0;
   int is_sfx = ((h & 0xf0000000u) == 0xc0000000u);

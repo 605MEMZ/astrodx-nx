@@ -557,11 +557,16 @@ static void SDLCALL audio_callback(void *ud, Uint8 *stream, int len) {
   if (frames > 8192) { memset(stream, 0, len); return; }
   memset(acc, 0, frames * 2 * sizeof(int32_t));
 
+  Player *snap[MAX_PLAYERS];
+  int snap_n = 0;
   SDL_LockMutex(g_reg_lock);
-  for (int i = 0; i < g_player_count; i++)
+  for (int i = 0; i < g_player_count && snap_n < MAX_PLAYERS; i++)
     if (g_players[i] && g_players[i]->in_use)
-      mix_player(g_players[i], acc, frames);
+      snap[snap_n++] = g_players[i];
   SDL_UnlockMutex(g_reg_lock);
+  for (int i = 0; i < snap_n; i++)
+    if (snap[i]->in_use)
+      mix_player(snap[i], acc, frames);
 
   mix_movie(acc, frames);
 
