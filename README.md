@@ -103,6 +103,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 ---
 
+## 开发说明（AI 协同开发声明）
+
+本项目在移植、逆向定位、代码编写与实机排障过程中，使用 **DeepSeek V4.1 Flash** 与 **Gemini 4 Neon** 模型协同开发完成。
+
+---
+
 ## 免责声明与版权说明
 
 1. **原作归属**：AstroDX（原 MaipadDX）为 Reflektone（GitHub: `2394425147/astrodx`）开发并免费发布的社区项目，本项目仅提供 Nintendo Switch 平台下的原生运行加载器适配，并非官方发布版本。
