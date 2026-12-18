@@ -1156,8 +1156,9 @@ static SLresult eng_CreateAudioPlayer(void *self, SLObjectItf *pPlayer, SLDataSo
 
   if (src && src->pFormat) {
     const SLDataFormat_PCM *fmt = src->pFormat;
+    uint32_t representation = 0;   // PCM_EX sample representation (formatType 4 only)
     // formatType 2 = SL_DATAFORMAT_PCM (integer); 4 = SL_ANDROID_DATAFORMAT_PCM_EX
-    // (adds a trailing 'representation' field: 1=signed int, 2=float, 3=unsigned).
+    // (adds a trailing 'representation' field: 1=signed int, 2=unsigned int, 3=float).
     if (fmt->formatType == 2 || fmt->formatType == 4) {
       p->channels = fmt->numChannels ? (int)fmt->numChannels : 2;
       /* samplesPerSec is MILLIhertz per the OpenSL spec, so 48 kHz arrives as
@@ -1199,13 +1200,16 @@ static SLresult eng_CreateAudioPlayer(void *self, SLObjectItf *pPlayer, SLDataSo
       uint32_t stride_bits = fmt->containerSize ? fmt->containerSize : fmt->bitsPerSample;
       p->sbytes = stride_bits >= 32 ? 4 : 2;
       if (fmt->formatType == 4) {
-        uint32_t representation = ((const uint32_t *)fmt)[7]; // field after endianness
-        p->is_float = (representation == 2);
+        representation = ((const uint32_t *)fmt)[7]; // field after endianness
+        /* NDK <SLES/OpenSLES_Android.h>: SIGNED_INT=1, UNSIGNED_INT=2, FLOAT=3.
+         * BASS asks for 32-bit IEEE float (rep=3); testing for 2 misclassified
+         * it as 32-bit signed int and every sample came out as static. */
+        p->is_float = (representation == 3);
       }
     }
-    debugPrintf("[fmod] OpenSL fmt: type=%u ch=%u rate=%uHz bits=%u container=%u -> %d-byte %s\n",
+    debugPrintf("[fmod] OpenSL fmt: type=%u ch=%u rate=%uHz bits=%u container=%u rep=%u -> %d-byte %s\n",
                 fmt->formatType, fmt->numChannels, p->rate, fmt->bitsPerSample,
-                fmt->containerSize, p->sbytes, p->is_float ? "float" : "int");
+                fmt->containerSize, representation, p->sbytes, p->is_float ? "float" : "int");
   }
   g_created++;
   debugPrintf("[fmod] OpenSL CreateAudioPlayer #%u: %d Hz, %d ch\n",

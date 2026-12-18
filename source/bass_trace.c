@@ -18,6 +18,8 @@
 #include <stdio.h>
 
 extern int debugPrintf(char *fmt, ...);
+/* dlsym_fake() backing: searches the loaded .so modules' exports by name. */
+extern void *so_resolve_external(const char *name);
 
 typedef int       (*fn_init)(int, uint32_t, uint32_t, void *, void *);
 typedef void      (*fn_free)(void);
@@ -44,15 +46,29 @@ static struct {
   void                 *real[10];
 } B;
 
+/* Managed code can reach a wrapper before dlsym_fake() has ever seen the
+ * symbol it tails into, leaving the cached pointer NULL (e.g. it calls
+ * BASS_PluginLoadW without ever dlsym()ing BASS_PluginLoad or
+ * BASS_ErrorGetCode). Resolve those straight from the loaded modules on use. */
+static void ensure_errorgetcode(void) {
+  if (!B.errorgetcode)
+    B.errorgetcode = (fn_errorgetcode)so_resolve_external("BASS_ErrorGetCode");
+}
+
 static int   w_init(int dev, uint32_t freq, uint32_t flags, void *win, void *clsid) {
   int r = B.init ? B.init(dev, freq, flags, win, clsid) : -1;
   debugPrintf("[bass] BASS_Init(dev=%d, freq=%u, flags=0x%x) -> %d%s\n",
               dev, freq, flags, r, r ? "" : "  *** FAILED ***");
-  if (!r) debugPrintf("[bass]   error=%d\n", B.errorgetcode ? B.errorgetcode() : -999);
+  if (!r) {
+    ensure_errorgetcode();
+    debugPrintf("[bass]   error=%d\n", B.errorgetcode ? B.errorgetcode() : -999);
+  }
   return r;
 }
 static void  w_free(void) { debugPrintf("[bass] BASS_Free()\n"); if (B.bfree) B.bfree(); }
 static void *w_pluginload(const char *file, uint32_t flags) {
+  if (!B.pluginload)
+    B.pluginload = (fn_pluginload)so_resolve_external("BASS_PluginLoad");
   void *h = B.pluginload ? B.pluginload(file, flags) : NULL;
   debugPrintf("[bass] BASS_PluginLoad(%s,0x%x) -> %p%s\n",
               file ? file : "(null)", flags, h, h ? "" : "  *** FAILED ***");
@@ -64,7 +80,10 @@ static uint32_t w_streamcreatefile(int mem, const void *file, uint64_t off, uint
               mem, (file && !mem) ? (const char *)file : "(mem)",
               (unsigned long long)off, (unsigned long long)len, flags, h,
               h ? "" : "  *** FAILED ***");
-  if (!h) debugPrintf("[bass]   error=%d\n", B.errorgetcode ? B.errorgetcode() : -999);
+  if (!h) {
+    ensure_errorgetcode();
+    debugPrintf("[bass]   error=%d\n", B.errorgetcode ? B.errorgetcode() : -999);
+  }
   return h;
 }
 static uint32_t w_streamcreate(uint32_t freq, uint32_t chans, uint32_t flags, uint32_t proc, void *user, void *sync) {
@@ -113,9 +132,11 @@ static void *w_pluginloadw(const uint16_t *w, uint32_t flags) {
    * NOT be told the pointer is UTF-16 -- BASS_UNICODE (0x80000000) left set
    * made bassopus/bassflac reads the UTF-8 bytes as wide chars and fail. */
   void *h = w_pluginload(path, flags & ~0x80000000u);
-  if (!h)
+  if (!h) {
+    ensure_errorgetcode();
     debugPrintf("[bass]   PluginLoadW error=%d\n",
                 B.errorgetcode ? B.errorgetcode() : -999);
+  }
   return h;
 }
 

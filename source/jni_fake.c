@@ -2797,6 +2797,15 @@ static void *field_object(const FakeID *id) {
   return NULL;
 }
 
+/* Scale density proportionally to render height so handheld (1280x720 -> 1.0 / 160dpi)
+ * and docked (1920x1080 -> 1.5 / 240dpi) both give a clean 1280x720 dp tablet layout. */
+static float nx_display_density(void) {
+  return (screen_height >= 1000) ? 1.5f : 1.0f;
+}
+static int nx_display_dpi(void) {
+  return (screen_height >= 1000) ? 240 : 160;
+}
+
 static juint field_int(const FakeID *id) {
   const char *n = id->name, *c = id->cls;
   { const int sl = field_slot(id);      /* a write wins over the default */
@@ -2809,7 +2818,7 @@ static juint field_int(const FakeID *id) {
   // UnityPlayer integer statics
   if (name_has(c, "unity3d/player/UnityPlayer")) {
     if (!strcmp(n, "SDK_INT"))     return NX_SDK_INT;
-    if (!strcmp(n, "densityDpi"))  return 320;
+    if (!strcmp(n, "densityDpi"))  return (juint)nx_display_dpi();
     if (!strcmp(n, "widthPixels")) return screen_width;   /* real panel (landscape) */
     if (!strcmp(n, "heightPixels"))return screen_height;
     if (!strcmp(n, "STREAM_MUSIC"))return 3;   /* AudioManager.STREAM_MUSIC      */
@@ -2837,13 +2846,13 @@ static juint field_int(const FakeID *id) {
   if (name_has(c, "DisplayMetrics")) {
     if (!strcmp(n, "widthPixels"))  return screen_width;   /* real panel (landscape) */
     if (!strcmp(n, "heightPixels")) return screen_height;
-    if (!strcmp(n, "densityDpi"))   return 320;    /* xhdpi bucket                */
+    if (!strcmp(n, "densityDpi"))   return (juint)nx_display_dpi();  /* matches density */
   }
   return 0;
 }
 
 /* DisplayMetrics.density / xdpi / ydpi / scaledDensity are float fields. 0 would
- * make dp->px scaling collapse, so hand back a sane xhdpi density (2.0). */
+ * make dp->px scaling collapse, so hand back the panel-matched density above. */
 static float field_float(const FakeID *id) {
   { const int sl = field_slot(id);
     if (sl >= 0 && g_field_kind[sl] == FLD_FLT) {
@@ -2851,8 +2860,8 @@ static float field_float(const FakeID *id) {
     if (sl >= 0 && g_field_kind[sl] == FLD_WORD) return (float)(int64_t)g_field_w[sl]; }
   const char *n = id->name;
   if (name_has(id->cls, "DisplayMetrics")) {
-    if (!strcmp(n, "density") || !strcmp(n, "scaledDensity")) return 2.0f;
-    if (!strcmp(n, "xdpi") || !strcmp(n, "ydpi"))             return 320.0f;
+    if (!strcmp(n, "density") || !strcmp(n, "scaledDensity")) return nx_display_density();
+    if (!strcmp(n, "xdpi") || !strcmp(n, "ydpi"))             return (float)nx_display_dpi();
   }
   (void)fld_is;
   return 0.0f;

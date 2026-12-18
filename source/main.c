@@ -2158,13 +2158,10 @@ int main(int argc, char *argv[]) {
     }
   }
 
-  /* fbstub45 PORTRAIT: ZOOKEEPER is a portrait game. Report a portrait surface
-   * (W<H) everywhere Unity reads dimensions so the engine renders upright. The
-   * compositor stretches the portrait buffer onto the landscape panel. (Stable;
-   * the 640x1137 native-render attempt crashed early in boot -- the game's
-   * pipeline appears to depend on its Screen.SetResolution low-res path.) */
-  if (appletGetOperationMode() == AppletOperationMode_Console) { screen_width = 1080; screen_height = 1920; }
-  else                                                         { screen_width = 720;  screen_height = 1280; }
+  /* AstroDX is a landscape game: report the real landscape panel size
+   * (handheld 1280x720, docked 1920x1080) everywhere Unity reads dimensions. */
+  if (appletGetOperationMode() == AppletOperationMode_Console) { screen_width = 1920; screen_height = 1080; }
+  else                                                         { screen_width = 1280; screen_height = 720; }
 
   SDL_SetMainReady();
   if (SDL_Init(SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) < 0)
