@@ -12,7 +12,10 @@
 #include <string.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <switch.h>
+
+extern const char *fdpath_get(int fd);  /* libc_shim.c */
 
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
@@ -89,6 +92,7 @@ struct NxMediaExtractor {
   AVFormatContext   *fmt_ctx;
   AVIOContext       *avio_ctx;
   int                src_fd;
+  int                owns_fd;
   int64_t            fd_base;
   int64_t            fd_len;
   int64_t            fd_pos;
@@ -449,7 +453,9 @@ static void extractor_close_input(NxMediaExtractor *ex) {
     av_freep(&ex->avio_ctx->buffer);
     avio_context_free(&ex->avio_ctx);
   }
+  if (ex->owns_fd && ex->src_fd >= 0) close(ex->src_fd);
   ex->src_fd = -1;
+  ex->owns_fd = 0;
   ex->custom_src = NULL;
   ex->selected_mask = 0;
 }
@@ -511,15 +517,29 @@ int nx_AMediaExtractor_setDataSource(NxMediaExtractor *ex, const char *location)
 int nx_AMediaExtractor_setDataSourceFd(NxMediaExtractor *ex, int fd, off_t offset, off_t length) {
   if (!ex || fd < 0) return AMEDIA_ERROR_INVALID_PARAMETER;
   extractor_close_input(ex);
-  ex->src_fd  = fd;
-  ex->fd_base = (int64_t)offset;
-  ex->fd_len  = (int64_t)length;
+  /* Android NDK contract: caller may close(fd) immediately after setDataSourceFd
+   * returns. Re-open our own independent fd via libc_shim's fdpath_get(fd) so
+   * Unity closing its fd never cuts off FFmpeg after the 32KB AVIO buffer drains. */
+  const char *fp = fdpath_get(fd);
+  int use_fd = fd;
+  int owns = 0;
+  if (fp && fp[0] && strcmp(fp, "?") != 0) {
+    int own = open(fp, O_RDONLY);
+    if (own >= 0) {
+      use_fd = own;
+      owns = 1;
+    }
+  }
+  ex->src_fd  = use_fd;
+  ex->owns_fd = owns;
+  ex->fd_base = (offset > 0) ? (int64_t)offset : 0;
+  ex->fd_len  = (length > 0 && (int64_t)length < 0x7000000000000000LL) ? (int64_t)length : 0;
   ex->fd_pos  = 0;
 
-  uint8_t *iobuf = (uint8_t *)av_malloc(32768);
-  if (!iobuf) return AMEDIA_ERROR_UNKNOWN;
-  ex->avio_ctx = avio_alloc_context(iobuf, 32768, 0, ex, fd_avio_read, NULL, fd_avio_seek);
-  if (!ex->avio_ctx) { av_free(iobuf); return AMEDIA_ERROR_UNKNOWN; }
+  uint8_t *iobuf = (uint8_t *)av_malloc(65536);
+  if (!iobuf) { extractor_close_input(ex); return AMEDIA_ERROR_UNKNOWN; }
+  ex->avio_ctx = avio_alloc_context(iobuf, 65536, 0, ex, fd_avio_read, NULL, fd_avio_seek);
+  if (!ex->avio_ctx) { av_free(iobuf); extractor_close_input(ex); return AMEDIA_ERROR_UNKNOWN; }
 
   ex->fmt_ctx = avformat_alloc_context();
   if (!ex->fmt_ctx) { extractor_close_input(ex); return AMEDIA_ERROR_UNKNOWN; }
@@ -528,8 +548,8 @@ int nx_AMediaExtractor_setDataSourceFd(NxMediaExtractor *ex, int fd, off_t offse
 
   int rc = avformat_open_input(&ex->fmt_ctx, NULL, NULL, NULL);
   if (rc < 0) {
-    debugPrintf("[video] extractor setDataSourceFd(fd=%d off=%lld len=%lld) FAILED rc=%d\n",
-                fd, (long long)offset, (long long)length, rc);
+    debugPrintf("[video] extractor setDataSourceFd(fd=%d own=%d '%s' off=%lld len=%lld) FAILED rc=%d\n",
+                fd, use_fd, fp ? fp : "?", (long long)offset, (long long)length, rc);
     extractor_close_input(ex);
     return AMEDIA_ERROR_MALFORMED;
   }
@@ -538,7 +558,9 @@ int nx_AMediaExtractor_setDataSourceFd(NxMediaExtractor *ex, int fd, off_t offse
     extractor_close_input(ex);
     return AMEDIA_ERROR_MALFORMED;
   }
-  debugPrintf("[video] extractor openFd(fd=%d) -> %u tracks\n", fd, ex->fmt_ctx->nb_streams);
+  debugPrintf("[video] extractor openFd(fd=%d -> own=%d '%s' off=%lld len=%lld) -> %u tracks\n",
+              fd, use_fd, fp ? fp : "?", (long long)ex->fd_base, (long long)ex->fd_len,
+              ex->fmt_ctx->nb_streams);
   return AMEDIA_OK;
 }
 
@@ -856,7 +878,7 @@ int nx_AMediaCodec_queueInputBuffer(NxMediaCodec *c, size_t idx, off_t offset,
     if (av_new_packet(pkt, (int)size) == 0) {
       memcpy(pkt->data, slot->data + offset, size);
       pkt->pts = (int64_t)time;
-      pkt->dts = (int64_t)time;
+      pkt->dts = AV_NOPTS_VALUE;
       int rc = avcodec_send_packet(c->dec, pkt);
       if (rc == AVERROR(EAGAIN)) {
         av_packet_unref(c->pending_pkt);
@@ -980,9 +1002,9 @@ ssize_t nx_AMediaCodec_dequeueOutputBuffer(NxMediaCodec *c, NxMediaCodecBufferIn
     info->flags  = 0;
     c->last_pts  = pts;
     c->frames_decoded++;
-    if (c->frames_decoded == 1) {
-      debugPrintf("[video] first decoded frame: %dx%d fmt=%d pts=%lldus (%zu bytes I420)\n",
-                  w, h, f->format, (long long)pts, need);
+    if (c->frames_decoded == 1 || c->frames_decoded == 120 || c->frames_decoded == 600) {
+      debugPrintf("[video] decoded frame #%d: %dx%d fmt=%d pts=%lldus (%zu bytes I420)\n",
+                  c->frames_decoded, w, h, f->format, (long long)pts, need);
     }
     av_frame_unref(f);
     c->out_bufs[slot].in_use = 1;

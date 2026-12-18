@@ -125,25 +125,35 @@ static uint32_t w_streamcreate(uint32_t freq, uint32_t chans, uint32_t flags, ui
 }
 static int   w_channelplay(uint32_t h, int restart) {
   int r = B.channelplay ? B.channelplay(h, restart) : 0;
-  debugPrintf("[bass] BASS_ChannelPlay(0x%x,%d) -> %d%s\n", h, restart, r, r ? "" : "  *** FAILED ***");
-  if (!r) {
-    ensure_errorgetcode();
-    debugPrintf("[bass]   err=%d\n", B.errorgetcode ? B.errorgetcode() : -999);
+  /* Suppress per-note hitsound (0xc0000000+) log spam during gameplay so SD flushes never hitch frames. */
+  static int sfx_n = 0, str_n = 0;
+  int is_sfx = ((h & 0xf0000000u) == 0xc0000000u);
+  if (!r || (is_sfx ? (sfx_n++ < 4) : (str_n++ < 24))) {
+    debugPrintf("[bass] BASS_ChannelPlay(0x%x,%d) -> %d%s\n", h, restart, r, r ? "" : "  *** FAILED ***");
+    if (!r) {
+      ensure_errorgetcode();
+      debugPrintf("[bass]   err=%d\n", B.errorgetcode ? B.errorgetcode() : -999);
+    }
   }
   return r;
 }
 static int   w_channelpause(uint32_t h) {
   int r = B.channelpause ? B.channelpause(h) : 0;
-  debugPrintf("[bass] BASS_ChannelPause(0x%x) -> %d\n", h, r);
+  static int n = 0;
+  if (n++ < 16) debugPrintf("[bass] BASS_ChannelPause(0x%x) -> %d\n", h, r);
   return r;
 }
 static int   w_channelsetattribute(uint32_t h, uint32_t attrib, float v) {
   int r = B.channelsetattribute ? B.channelsetattribute(h, attrib, v) : 0;
-  debugPrintf("[bass] BASS_ChannelSetAttribute(0x%x,attrib=%u,%.3f) -> %d%s\n",
-              h, attrib, (double)v, r, r ? "" : "  *** FAILED ***");
-  if (!r) {
-    ensure_errorgetcode();
-    debugPrintf("[bass]   err=%d\n", B.errorgetcode ? B.errorgetcode() : -999);
+  static int sfx_n = 0, str_n = 0;
+  int is_sfx = ((h & 0xf0000000u) == 0xc0000000u);
+  if (!r || (is_sfx ? (sfx_n++ < 4) : (str_n++ < 24))) {
+    debugPrintf("[bass] BASS_ChannelSetAttribute(0x%x,attrib=%u,%.3f) -> %d%s\n",
+                h, attrib, (double)v, r, r ? "" : "  *** FAILED ***");
+    if (!r) {
+      ensure_errorgetcode();
+      debugPrintf("[bass]   err=%d\n", B.errorgetcode ? B.errorgetcode() : -999);
+    }
   }
   return r;
 }
