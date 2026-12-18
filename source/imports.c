@@ -110,6 +110,66 @@ void __cxa_finalize_fake(void *dso) { (void)dso; }
 FILE *stderr_fake = (FILE *)&fake_sF[2];
 
 // ---------------------------------------------------------------------------
+// Linux <-> newlib ABI translation (errno + clock ids)
+// ---------------------------------------------------------------------------
+
+/* Android/Linux errno numbers differ from newlib's: ETIMEDOUT is 110 (newlib
+ * 116) and EDEADLK is 35 (newlib 45). Guest .so code compares the raw value
+ * (libbass checks pthread_cond_timedwait's result against 0x6e), so every
+ * errno / pthread return code handed back to guest code must be Linux-numbered. */
+#define LINUX_EDEADLK   35
+#define LINUX_ETIMEDOUT 110
+static inline int newlib_to_linux_errno(int e) {
+  if (e == ETIMEDOUT) return LINUX_ETIMEDOUT;
+  if (e == EDEADLK)   return LINUX_EDEADLK;
+  return e;
+}
+
+/* Linux/Android clock ids (CLOCK_REALTIME=0, CLOCK_MONOTONIC=1, ...) do not
+ * match newlib's (CLOCK_REALTIME=1, CLOCK_MONOTONIC=4). libnx's
+ * __syscall_clock_gettime rejects anything but newlib's REALTIME/MONOTONIC
+ * with EINVAL, so map guest ids onto one of the two clocks it accepts. */
+static clockid_t linux_to_newlib_clock(clockid_t linux_clk) {
+  switch ((int)linux_clk) {
+    case 0: /* LINUX CLOCK_REALTIME */
+    case 5: /* LINUX CLOCK_REALTIME_COARSE */
+    case 8: /* LINUX CLOCK_REALTIME_ALARM */
+      return CLOCK_REALTIME;
+    default:
+      /* LINUX CLOCK_MONOTONIC(1), PROCESS_CPUTIME(2), THREAD_CPUTIME(3),
+       * MONOTONIC_RAW(4), MONOTONIC_COARSE(6), BOOTTIME(7), BOOTTIME_ALARM(9)
+       * libnx __syscall_clock_gettime only accepts CLOCK_REALTIME(1) and
+       * CLOCK_MONOTONIC(4). */
+      return CLOCK_MONOTONIC;
+  }
+}
+static int clock_gettime_fake(clockid_t clk, struct timespec *tp) {
+  return clock_gettime(linux_to_newlib_clock(clk), tp);
+}
+/* Exported for unity_imports.c (whose table previously mapped clock_getres to
+ * z_stub0, leaving *res uninitialized). We cannot ask libnx for the resolution
+ * of an arbitrary guest clock id, so report the 1 us tick we actually get. */
+int clock_getres_fake(clockid_t clk, struct timespec *res) {
+  (void)clk;
+  if (res) { res->tv_sec = 0; res->tv_nsec = 1000; }
+  return 0;
+}
+
+/* Host pthread_cond_t objects must be created with CLOCK_MONOTONIC: libnx's
+ * pthread_cond_init(c, NULL) defaults to CLOCK_REALTIME, which made every
+ * MONOTONIC deadline we passed to pthread_cond_timedwait expire instantly.
+ * (Also keeps guest clock_gettime(CLOCK_MONOTONIC) working -- it maps to
+ * newlib CLOCK_MONOTONIC thanks to linux_to_newlib_clock above.) */
+static int init_mono_cond(pthread_cond_t *c) {
+  pthread_condattr_t a;
+  pthread_condattr_init(&a);
+  pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+  int ret = pthread_cond_init(c, &a);
+  pthread_condattr_destroy(&a);
+  return ret;
+}
+
+// ---------------------------------------------------------------------------
 // pthread: bionic allocates the opaque types inline and zero-inits them, so we
 // lazily back them with heap-allocated newlib objects stashed through the
 // caller's pointer slot.
@@ -272,14 +332,14 @@ int pthread_mutex_lock_fake(pthread_mutex_t **uid) {
   int r = pthread_mutex_lock(m);
   diag_wait_exit();
   if (r == 0) mtxown_acquired(m);
-  return r;
+  return newlib_to_linux_errno(r);
 }
-int pthread_mutex_trylock_fake(pthread_mutex_t **uid) { pthread_mutex_t *m; int ret = ensure_mutex(uid, &m); if (ret != 0) return ret; return pthread_mutex_trylock(m); }
+int pthread_mutex_trylock_fake(pthread_mutex_t **uid) { pthread_mutex_t *m; int ret = ensure_mutex(uid, &m); if (ret != 0) return ret; return newlib_to_linux_errno(pthread_mutex_trylock(m)); }
 int pthread_mutex_unlock_fake(pthread_mutex_t **uid) {
   pthread_mutex_t *m; int ret = ensure_mutex(uid, &m);
   if (ret != 0) return ret;
   mtxown_released(m);
-  return pthread_mutex_unlock(m);
+  return newlib_to_linux_errno(pthread_mutex_unlock(m));
 }
 int pthread_mutex_timedlock_fake(pthread_mutex_t **uid, const struct timespec *abs) {
   (void)abs;
@@ -289,7 +349,7 @@ int pthread_mutex_timedlock_fake(pthread_mutex_t **uid, const struct timespec *a
     if (pthread_mutex_trylock(m) == 0) return 0;
     svcSleepThread(1000000ull);
   }
-  return ETIMEDOUT;
+  return LINUX_ETIMEDOUT;   /* guest code expects Linux 110 (newlib ETIMEDOUT is 116) */
 }
 
 static int ensure_cond(pthread_cond_t **cnd, pthread_cond_t **out) {
@@ -305,7 +365,7 @@ static int ensure_cond(pthread_cond_t **cnd, pthread_cond_t **out) {
       continue;
     pthread_cond_t *c = calloc(1, sizeof(*c));
     if (!c) { __atomic_store_n(&words[0], value, __ATOMIC_RELEASE); return ENOMEM; }
-    int ret = pthread_cond_init(c, NULL);
+    int ret = init_mono_cond(c);   /* host cond must use CLOCK_MONOTONIC */
     if (ret != 0) { free(c); __atomic_store_n(&words[0], value, __ATOMIC_RELEASE); return ret; }
     bionic_object_publish(cnd, c);
     *out = c;
@@ -317,13 +377,13 @@ int pthread_cond_init_fake(pthread_cond_t **cnd, const int *attr) {
   if (!cnd) return EINVAL;
   pthread_cond_t *c = calloc(1, sizeof(*c));
   if (!c) return ENOMEM;
-  int ret = pthread_cond_init(c, NULL);
+  int ret = init_mono_cond(c);     /* host cond must use CLOCK_MONOTONIC */
   if (ret != 0) { free(c); return ret; }
   bionic_object_publish(cnd, c);
   return 0;
 }
-int pthread_cond_broadcast_fake(pthread_cond_t **cnd) { pthread_cond_t *c; int ret = ensure_cond(cnd, &c); if (ret != 0) return ret; return pthread_cond_broadcast(c); }
-int pthread_cond_signal_fake(pthread_cond_t **cnd) { pthread_cond_t *c; int ret = ensure_cond(cnd, &c); if (ret != 0) return ret; return pthread_cond_signal(c); }
+int pthread_cond_broadcast_fake(pthread_cond_t **cnd) { pthread_cond_t *c; int ret = ensure_cond(cnd, &c); if (ret != 0) return ret; return newlib_to_linux_errno(pthread_cond_broadcast(c)); }
+int pthread_cond_signal_fake(pthread_cond_t **cnd) { pthread_cond_t *c; int ret = ensure_cond(cnd, &c); if (ret != 0) return ret; return newlib_to_linux_errno(pthread_cond_signal(c)); }
 int pthread_cond_destroy_fake(pthread_cond_t **cnd) {
   if (!cnd) return EINVAL;
   pthread_cond_t *c = bionic_object_take(cnd);
@@ -374,37 +434,43 @@ int pthread_cond_wait_fake(pthread_cond_t **cnd, pthread_mutex_t **mtx) {
                        armTicksToNs(armGetSystemTick() - __cw0), __ATOMIC_RELAXED);
     __atomic_add_fetch(&g_mainwait_cond_n, 1, __ATOMIC_RELAXED);
   }
-  return (r == ETIMEDOUT) ? 0 : r;            /* timeout -> spurious wake; caller re-checks */
+  return (r == ETIMEDOUT) ? 0 : newlib_to_linux_errno(r);  /* timeout -> spurious wake; caller re-checks */
 }
-// Bound every timed cond-wait to at most COND_WAIT_CAP_MS. The .so libs (libc++
-// std::condition_variable, and Swappy's frame pacer) compute an ABSOLUTE deadline
-// against CLOCK_MONOTONIC, but newlib/libnx's pthread_cond_timedwait may measure
-// "now" against a different clock -- a mismatch turns a ~16 ms vsync wait into an
-// effectively infinite one (the Swappy hang: engine wedged in condvarWaitTimeout,
-// frame counter frozen, black screen). Re-deriving the deadline as
-// now(MONOTONIC)+min(requested, CAP) guarantees the wait can't exceed the cap
-// regardless of which clock newlib uses, so the pacer hits its timeout fallback
-// and keeps pacing. Spurious/early wakeups are POSIX-legal (every correct waiter
-// re-checks its predicate), so this is safe in general.
-#define COND_WAIT_CAP_MS 16
+/* round 65 note replaced by Phase 5: the host cond is now initialized with
+ * CLOCK_MONOTONIC (init_mono_cond), so the absolute deadline a guest .so hands
+ * us is converted into a MONOTONIC one and honoured directly. The old code
+ * clamped every wait to COND_WAIT_CAP_MS (16 ms) and returned raw newlib errno
+ * values -- newlib ETIMEDOUT is 116 while Linux/Android is 110, and libbass
+ * (0x17f24: cmp w21, #0x6e) treats anything but 110 as a fatal error, which is
+ * what killed its stream update scheduler thread. */
+#define COND_WAIT_MAX_NS 30000000000LL   /* 30 s safety ceiling, never a short clamp */
 int pthread_cond_timedwait_fake(pthread_cond_t **cnd, pthread_mutex_t **mtx, const struct timespec *t) {
   pthread_cond_t *c; pthread_mutex_t *m;
   int e = ensure_cond(cnd, &c); if (e != 0) return e;
   e = ensure_mutex(mtx, &m); if (e != 0) return e;
-  struct timespec now, cap;
-  clock_gettime(CLOCK_MONOTONIC, &now);
-  long add = COND_WAIT_CAP_MS * 1000000L;
-  cap.tv_sec  = now.tv_sec + (now.tv_nsec + add) / 1000000000L;
-  cap.tv_nsec = (now.tv_nsec + add) % 1000000000L;
-  // honor the caller's deadline if it's sooner than our cap; else clamp to cap
-  const struct timespec *use = &cap;
-  if (t && (t->tv_sec < cap.tv_sec ||
-            (t->tv_sec == cap.tv_sec && t->tv_nsec <= cap.tv_nsec)))
-    use = t;
+  if (!t || t->tv_nsec < 0 || t->tv_nsec >= 1000000000L) return EINVAL;
+  struct timespec now_mono;
+  clock_gettime(CLOCK_MONOTONIC, &now_mono);
+  int64_t diff_ns;
+  if (t->tv_sec >= 900000000L) {   /* Unix epoch deadline -> caller used CLOCK_REALTIME */
+    struct timespec now_real;
+    clock_gettime(CLOCK_REALTIME, &now_real);
+    diff_ns = (int64_t)(t->tv_sec - now_real.tv_sec) * 1000000000LL
+            + (int64_t)(t->tv_nsec - now_real.tv_nsec);
+  } else {                         /* caller used CLOCK_MONOTONIC */
+    diff_ns = (int64_t)(t->tv_sec - now_mono.tv_sec) * 1000000000LL
+            + (int64_t)(t->tv_nsec - now_mono.tv_nsec);
+  }
+  if (diff_ns <= 0) return LINUX_ETIMEDOUT;
+  if (diff_ns > COND_WAIT_MAX_NS) diff_ns = COND_WAIT_MAX_NS;
+  int64_t tot_ns = (int64_t)now_mono.tv_nsec + diff_ns;
+  struct timespec target_mono;
+  target_mono.tv_sec  = now_mono.tv_sec + (time_t)(tot_ns / 1000000000LL);
+  target_mono.tv_nsec = (long)(tot_ns % 1000000000LL);
   diag_wait_enter(DIAG_W_COND, c);
-  int r = pthread_cond_timedwait(c, m, use);
+  int r = pthread_cond_timedwait(c, m, &target_mono);
   diag_wait_exit();
-  return r;
+  return newlib_to_linux_errno(r);   /* newlib ETIMEDOUT (116) -> Linux 110 */
 }
 
 int pthread_once_fake(volatile int *once, void (*init)(void)) {
@@ -1371,7 +1437,11 @@ DynLibFunction dynlib_functions[] = {
   { "fmodf", (uintptr_t)&fmodf }, { "sincosf", (uintptr_t)&sincosf_fake },
 
   // --- time ---
-  { "clock_gettime", (uintptr_t)&clock_gettime }, { "gettimeofday", (uintptr_t)&gettimeofday },
+  /* clock_gettime is NOT raw newlib: Android/Linux clock ids (REALTIME=0,
+   * MONOTONIC=1, ...) differ from newlib's (REALTIME=1, MONOTONIC=4), and
+   * libnx rejects unknown ids with EINVAL. clock_gettime_fake maps them.
+   * clock_getres lives in unity_imports.c (pointing at clock_getres_fake). */
+  { "clock_gettime", (uintptr_t)&clock_gettime_fake }, { "gettimeofday", (uintptr_t)&gettimeofday },
   { "gmtime", (uintptr_t)&gmtime }, { "gmtime_r", (uintptr_t)&gmtime_r },
   { "localtime", (uintptr_t)&localtime }, { "localtime_r", (uintptr_t)&localtime_r },
   { "mktime", (uintptr_t)&mktime }, { "time", (uintptr_t)&time },

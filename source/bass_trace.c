@@ -166,9 +166,13 @@ static int   w_channelslideattribute(uint32_t h, uint32_t attrib, float v, uint3
 }
 static uint64_t w_channelgetposition(uint32_t h, uint32_t mode) {
   uint64_t r = B.channelgetposition ? B.channelgetposition(h, mode) : 0;
-  static int n = 0;
-  if (n < 12) {
-    n++;
+  static int n = 0, logged = 0;
+  int i = n++;
+  /* Phase 5: log the first 6 calls, then 1 sample every 60 calls (max 20 lines)
+   * so the next Switch log can show the position of 0x80000001 advancing
+   * during gameplay without spamming the log. */
+  if ((i < 6 || (i % 60) == 0) && logged < 20) {
+    logged++;
     debugPrintf("[bass] BASS_ChannelGetPosition(0x%x,mode=%u) -> %llu\n",
                 h, mode, (unsigned long long)r);
   }

@@ -29,6 +29,7 @@
 extern int debugPrintf(char *text, ...);  /* util.c */
 extern long z_lseek(int fd, long off, int whence);  /* libc_shim.c */
 extern int  sem_getvalue_fake(void **s, int *val);  /* libc_shim.c */
+extern int  clock_getres_fake(clockid_t clk, struct timespec *res);  /* imports.c */
 
 /* our own implementations (android_native_unity.c); generic decls just to take
  * the address -- the real signatures live in that .c and resolve at link time */
@@ -204,7 +205,7 @@ DynLibFunction unity_dynlib_functions[] = {
   { "cbrtf", (uintptr_t)&cbrtf },
   { "clearerr", (uintptr_t)&clearerr },
   { "clock", (uintptr_t)&clock },
-  { "clock_getres", (uintptr_t)&z_stub0 },
+  { "clock_getres", (uintptr_t)&clock_getres_fake },
   { "cos", (uintptr_t)&cos },
   { "difftime", (uintptr_t)&difftime },
   { "div", (uintptr_t)&div },

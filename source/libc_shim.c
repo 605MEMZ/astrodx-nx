@@ -383,11 +383,11 @@ static long futex_impl(volatile int32_t *uaddr, int op, int val, const struct ti
           if (*uaddr != val) break;            /* satisfied */
           if (futex_gen[h] != g) break;        /* real wake raced us */
           waited += this_hop;
-          if (waited >= ns) { errno = ETIMEDOUT; ret = -1; break; }
+          if (waited >= ns) { errno = 110; ret = -1; break; }  /* Linux/Android ETIMEDOUT = 110 (newlib is 116) */
           if (hop < CAP) hop <<= 2;
         }
       } else if (R_FAILED(condvarWaitTimeout(&futex_cond[h], &futex_lock[h], ns))) {
-        errno = ETIMEDOUT; ret = -1;
+        errno = 110; ret = -1;   /* Linux/Android ETIMEDOUT = 110 (newlib is 116) */
       }
     } else {
       __atomic_add_fetch(&g_fx_slept, 1, __ATOMIC_RELAXED);
@@ -3160,7 +3160,7 @@ int sem_timedwait_fake(void **s, const struct timespec *abs) {
     svcSleepThread(1000000ull);            // 1 ms
     if (sem_trywait_fake(s) == 0) return 0;
   }
-  errno = ETIMEDOUT;
+  errno = 110;   /* Linux/Android ETIMEDOUT = 110 (newlib is 116) */
   return -1;
 }
 
