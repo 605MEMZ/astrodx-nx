@@ -644,17 +644,26 @@ static void mkdir_parents(const char *filepath) {
 /* Unity derives writable paths from the Java side WITHOUT the "sdmc:" device
  * prefix, and also asks for some files relatively. This loader deliberately
  * skips chdir(), so both forms must be resolved here. */
-/* Normalize an sdmc: path in-place: collapse redundant "//" after the device
- * prefix and strip trailing "/" (except bare "sdmc:/"). Horizon's fsFs* calls
- * (especially fsFsRenameDirectory / fsFsDeleteDirectory) reject trailing or
- * doubled slashes with an unmapped Result that libnx turns into errno=EIO. */
+/* Normalize an sdmc: path in-place:
+ *  - strip ASCII control chars (\r, \n, etc.) — AstroDX's built-in Tutorial
+ *    maidata.txt has CRLF so its title-derived folder name ends in "\r\n",
+ *    which Horizon FAT32 rejects with ENOENT ("Could not find a part of path");
+ *  - replace FAT32-forbidden chars (: * ? " < > |) after "sdmc:" with '_';
+ *  - collapse redundant "//" and strip trailing "/" (except bare "sdmc:/").
+ * Because every FS shim funnels through dev_path(), create/rename/stat/open
+ * all see the exact same sanitized path. */
 static void normalize_sdmc_path(char *buf) {
   if (!buf || strncmp(buf, "sdmc:", 5) != 0) return;
   char *start = buf + 5;
   char *r = start, *w = start;
   while (*r) {
-    if (*r == '/' && w > start && w[-1] == '/') { r++; continue; }
-    *w++ = *r++;
+    unsigned char c = (unsigned char)*r++;
+    if (c < 0x20) continue; /* drop \r, \n, \t, etc. */
+    if (c == '\\') c = '/';
+    if (c == '/' && w > start && w[-1] == '/') continue;
+    if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+      c = '_';
+    *w++ = (char)c;
   }
   while (w > start + 1 && w[-1] == '/') w--;
   *w = '\0';
@@ -662,7 +671,12 @@ static void normalize_sdmc_path(char *buf) {
 
 static const char *dev_path(const char *p, char *buf, size_t n) {
   if (!p || !*p) return p;
-  if (strchr(p, ':')) {
+  /* Only treat ':' as a device/URI scheme when it precedes any '/' (so Unix
+   * paths containing ':' in a song title, e.g. /switch/.../Re:End, still map
+   * to sdmc: and get FAT32-sanitized). */
+  const char *colon = strchr(p, ':');
+  const char *first_slash = strchr(p, '/');
+  if (colon && (!first_slash || colon < first_slash)) {
     /* "jar:file://...!/assets/aa/settings.json": StreamingAssets lives inside the
      * APK on Android, and Unity keeps the jar: URL right up to the read. The
      * files are on the card under <data root>/assets. Without this the
@@ -893,8 +907,10 @@ int rename_fake(const char *from, const char *to) {
    * target lock or FS quirk while moving extracted level folders), copy+remove. */
   int used_fb = 0;
   if (r != 0 && (e == EIO || e == EXDEV || e == EACCES || e == EBUSY)) {
+    size_t flen = strlen(f2);
+    int dst_inside_src = (strncmp(t2, f2, flen) == 0 && t2[flen] == '/');
     struct stat sf;
-    if (stat(f2, &sf) == 0) {
+    if (!dst_inside_src && stat(f2, &sf) == 0) {
       if (nx_copy_tree_raw(f2, t2, 0) == 0) {
         nx_rm_tree_raw(f2, 0);
         r = 0;
