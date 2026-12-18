@@ -1033,9 +1033,40 @@ struct bionic_stat {
   uint32_t __unused4; uint32_t __unused5;
 };
 
-static void convert_stat(const struct stat *in, struct bionic_stat *out) {
+/* Synthesize a deterministic non-zero inode from a normalized path.
+ * libnx's fsdev_fstat zeroes struct stat and leaves st_dev=0, st_ino=0 for
+ * every file on sdmc:; IL2CPP's File::Open (ShareAllowOpen) tracks open files
+ * by (st_dev, st_ino), so leaving both 0 makes every second concurrent open
+ * collide on (0,0) and fail with ERROR_SHARING_VIOLATION. */
+static uint64_t nx_path_ino(const char *path) {
+  if (!path || !path[0]) return 0;
+  const char *p = path;
+  if (strncmp(p, "sdmc:", 5) == 0) p += 5;
+  uint64_t h = 0xcbf29ce484222325ULL;
+  int prev_slash = 0;
+  size_t len = strlen(p);
+  while (len > 1 && (p[len - 1] == '/' || p[len - 1] == '\\')) len--;
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)p[i];
+    if (c == '\\') c = '/';
+    if (c == '/') {
+      if (prev_slash) continue;
+      prev_slash = 1;
+    } else {
+      prev_slash = 0;
+    }
+    h ^= (uint64_t)c;
+    h *= 0x100000001b3ULL;
+  }
+  return h ? h : 1ULL;
+}
+
+static void convert_stat(const struct stat *in, struct bionic_stat *out, const char *path_hint) {
+  if (!out) return;
   memset(out, 0, sizeof(*out));
-  out->st_dev = in->st_dev; out->st_ino = in->st_ino; out->st_mode = in->st_mode;
+  out->st_dev = in->st_dev ? (uint64_t)in->st_dev : 1ULL;
+  out->st_ino = in->st_ino ? (uint64_t)in->st_ino : nx_path_ino(path_hint);
+  out->st_mode = in->st_mode;
   out->st_nlink = in->st_nlink; out->st_uid = in->st_uid; out->st_gid = in->st_gid;
   out->st_rdev = in->st_rdev; out->st_size = in->st_size; out->st_blksize = in->st_blksize;
   out->st_blocks = in->st_blocks;
@@ -1055,7 +1086,7 @@ int stat_fake(const char *path, struct bionic_stat *st) {
       uint64_t sz = 0, ino = 0; int isdir = 0;
       if (asset_pack_stat_path_info(rel, &sz, &ino, &isdir)) {
         if (st) { memset(st, 0, sizeof *st);
-          st->st_size = (long long)sz; st->st_ino = ino;
+          st->st_dev = 2; st->st_size = (long long)sz; st->st_ino = ino ? ino : nx_path_ino(path);
           st->st_mode = isdir ? 0040755 : 0100644;
           st->st_nlink = 1; st->st_blksize = 4096; }
         return 0;
@@ -1064,12 +1095,16 @@ int stat_fake(const char *path, struct bionic_stat *st) {
   }
 #endif
   path = casetest_redirect(path);
+  const char *hit_path = path;
   struct stat real; int r = stat(path, &real);
   if (r != 0) {
     char alt[320];
-    if (basename_fallback(path, alt, sizeof(alt))) r = stat(alt, &real);
+    if (basename_fallback(path, alt, sizeof(alt))) {
+      r = stat(alt, &real);
+      if (r == 0) hit_path = alt;
+    }
   }
-  if (r == 0) convert_stat(&real, st);
+  if (r == 0) convert_stat(&real, st, hit_path);
   if (r != 0) {
     static int _sl = 0;
     if (_sl < 24) { _sl++;
@@ -1084,7 +1119,8 @@ int fstat_fake(int fd, struct bionic_stat *st) {
     uint64_t sz = 0, ino = 0; int isdir = 0;
     if (asset_pack_fstat_fd(fd, &sz, &ino, &isdir) && st) {
       memset(st, 0, sizeof *st);
-      st->st_size = (long long)sz; st->st_ino = ino;
+      st->st_dev = 2; st->st_size = (long long)sz;
+      st->st_ino = ino ? ino : (0x4000000000000000ULL | (uint64_t)(uint32_t)fd);
       st->st_mode = isdir ? 0040755 : 0100644;
       st->st_nlink = 1; st->st_blksize = 4096;
       st->st_blocks = (long long)((sz + 511) / 512);
@@ -1093,7 +1129,11 @@ int fstat_fake(int fd, struct bionic_stat *st) {
   }
 #endif
   struct stat real; const int r = fstat(fd, &real);
-  if (r == 0) convert_stat(&real, st);
+  if (r == 0) {
+    convert_stat(&real, st, fdpath_get(fd));
+    if (st && st->st_ino == 0)
+      st->st_ino = 0x8000000000000000ULL | (uint64_t)(uint32_t)fd;
+  }
   if (r != 0) {
     static int _fl = 0;
     if (_fl < 24) { _fl++;

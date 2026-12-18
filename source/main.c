@@ -1482,10 +1482,12 @@ static void nx_engine_thread(void *arg)
     if (frame == 120 || frame == 600 || frame == 1800) {
       extern void nx_il2cpp_probe(void);
       extern void nx_il2cpp_probe_scene(void);
-      extern void nx_il2cpp_probe_boot(void);
       nx_il2cpp_probe();
       nx_il2cpp_probe_scene();
       if (frame == 600) {
+        extern void nx_throw_report(void);
+        nx_throw_report();
+#if 0 /* Phase 1: let game boot naturally without forced Navigation.Push or verbose dumps */
         extern void nx_il2cpp_probe_boot(void);
         extern void nx_il2cpp_dump_classes(void);
         extern void nx_il2cpp_probe_startup(void);
@@ -1499,8 +1501,6 @@ static void nx_engine_thread(void *arg)
         nx_il2cpp_probe_hubstartup();
         nx_il2cpp_probe_lifecycle();
         extern void nx_il2cpp_probe_api(void);
-        extern void nx_throw_report(void);
-        nx_throw_report();
         extern void nx_il2cpp_probe_uiboot(void);
         nx_il2cpp_probe_api();
         nx_il2cpp_probe_uiboot();
@@ -1516,9 +1516,12 @@ static void nx_engine_thread(void *arg)
         nx_il2cpp_probe_input_api();
         extern void nx_dump_objects(void);
         nx_dump_objects();
+#endif
       }
+#if 0 /* Phase 1: silence repetitive playlist field dump */
         extern void nx_dump_playlist_fields(void);
         nx_dump_playlist_fields();
+#endif
     }
     /* Legacy-input visibility, sampled EVERY frame and printed only when the
      * value changes: a tap is ~100 ms, so periodic sampling misses it. */

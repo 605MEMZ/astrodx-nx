@@ -156,7 +156,12 @@ int debugPrintf(char *text, ...) {
   va_list list;
   const int nolock = g_log_nolock;
   if (!nolock) mutexLock(&g_log_lock);
-  if (g_log_fd < 0) g_log_fd = open(LOG_NAME, O_WRONLY | O_CREAT | O_APPEND, 0644);
+  if (g_log_fd < 0) {
+    static int g_log_opened_once = 0;
+    int flags = O_WRONLY | O_CREAT | (g_log_opened_once ? O_APPEND : O_TRUNC);
+    g_log_fd = open(LOG_NAME, flags, 0644);
+    if (g_log_fd >= 0) g_log_opened_once = 1;
+  }
   if (g_log_fd >= 0) {
     va_start(list, text);
     int n = vsnprintf(line, sizeof line, text, list);   // no heap for %d/%s/%p/%x
