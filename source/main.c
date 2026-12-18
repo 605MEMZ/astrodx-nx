@@ -1888,7 +1888,8 @@ int main(int argc, char *argv[]) {
      * says which source answered so the line cannot be misread as "the data
      * is missing", which is how it wasted time during the round-85/86 hunt.
      * The pack lookups are kept for the case where mounting moves earlier. */
-    int reach_assets = stat("assets/bin/Data/globalgamemanagers", &st) == 0;
+    int reach_assets = stat("assets/bin/Data/data.unity3d", &st) == 0 ||
+                       stat("assets/bin/Data/globalgamemanagers", &st) == 0;
     int reach_meta   = stat("assets/bin/Data/Managed/Metadata/global-metadata.dat", &st) == 0;
     int reach_guid   = stat("assets/bin/Data/unity_app_guid", &st) == 0;
 #if PHI_ASSET_PACK

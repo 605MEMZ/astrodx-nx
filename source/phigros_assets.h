@@ -16,11 +16,11 @@
 
 typedef struct { const char *path; uint64_t size; const char *what; } PhiAssetReq;
 static const PhiAssetReq PHI_REQUIRED_ASSETS[] = {
-  { "assets/bin/Data/globalgamemanagers", 0ull, "Unity engine entry point" },
-  { "assets/bin/Data/globalgamemanagers.assets", 0ull, "engine boot assets" },
+  { "assets/bin/Data/data.unity3d", 0ull, "Unity 6 engine data archive" },
+  { "assets/bin/Data/boot.config", 0ull, "Unity boot config" },
   { "assets/bin/Data/Managed/Metadata/global-metadata.dat", 0ull, "IL2CPP metadata" },
   { "assets/bin/Data/unity_app_guid", 0ull, "app guid" },
-  { "assets/aa/catalog.json", 0ull, "Addressables catalog (JSON)" },
+  { "assets/aa/catalog.bin", 0ull, "Addressables catalog (binary)" },
   { "assets/aa/settings.json", 0ull, "Addressables settings" },
   { "assets/aa/AddressablesLink/link.xml", 0ull, "Addressables link map" },
 };
@@ -31,12 +31,12 @@ static const PhiAssetReq PHI_REQUIRED_ASSETS[] = {
 #define PHI_AA_CATALOG       "assets/aa/catalog.bin"
 #define PHI_AA_SETTINGS      "assets/aa/settings.json"
 #define PHI_AA_BUNDLE_DIR    "assets/aa/Android"
-#define PHI_AA_BUNDLE_COUNT  9
+#define PHI_AA_BUNDLE_COUNT  10
 #define PHI_AA_BUNDLE_EXT    ".bundle"
 
 /* ---- totals for the staging sanity check ----------------------------- */
-#define PHI_ASSET_DATA_COUNT 22
-#define PHI_ASSET_FILE_COUNT 39
-#define PHI_ASSET_TOTAL_BYTES 126218838ull
+#define PHI_ASSET_DATA_COUNT 7
+#define PHI_ASSET_FILE_COUNT 31
+#define PHI_ASSET_TOTAL_BYTES 55500000ull
 
 #endif /* PHIGROS_ASSETS_H */

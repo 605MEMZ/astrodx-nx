@@ -114,10 +114,14 @@ void nx_root_init(int argc, char **argv) {
          * reported assets/bin/Data/globalgamemanagers missing). */
         char probe[NX_ROOT_MAX];
         int score = 2;                                  /* has libmain.so */
-        snprintf(probe, sizeof probe, "%s/assets/bin/Data/globalgamemanagers", cand);
+        snprintf(probe, sizeof probe, "%s/assets/bin/Data/data.unity3d", cand);
         struct stat st;
         if (stat(probe, &st) == 0) score += 2;          /* actually carries Unity data */
-        if (!strcmp(e->d_name, "astrodx")) score += 1;  /* this port's folder name */
+        else {
+          snprintf(probe, sizeof probe, "%s/assets/bin/Data/globalgamemanagers", cand);
+          if (stat(probe, &st) == 0) score += 2;
+        }
+        if (!strcmp(e->d_name, GAME_FOLDER)) score += 1;  /* this port's folder name */
         if (score > best) {
           best = score;
           snprintf(best_path, sizeof best_path, "%s", cand);
