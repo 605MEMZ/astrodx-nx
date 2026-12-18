@@ -551,6 +551,14 @@ static void *oc_find_stack_window(size_t want, size_t *out_size) {
   u64 aligned = (best_a + (MMAP_ARENA_ALIGN - 1)) & ~(MMAP_ARENA_ALIGN - 1);
   if (aligned >= best_a + best_l) return NULL;
   u64 avail = ((best_a + best_l) - aligned) & ~(MMAP_ARENA_ALIGN - 1);
+  /* Always leave at least 192 MB of contiguous unreserved StackRegion VA for
+   * libnx threadCreate() (8 MB engine stack + ~50 Unity/IL2CPP/BASS worker
+   * stacks). Without this, unfavorable ASLR layouts starve virtmemFindStack
+   * and cause intermittent black-screen hangs at boot (especially via HOME
+   * NSP forwarders, which randomize ASLR on every launch). */
+  const u64 keep = (u64)192 << 20;
+  if (avail > keep + MMAP_ARENA_ALIGN) avail -= keep;
+  else if (avail > MMAP_ARENA_ALIGN)   avail  = MMAP_ARENA_ALIGN;
   if (!avail) return NULL;
   if (avail > want) avail = want;
   *out_size = avail;
@@ -2266,93 +2274,34 @@ int main(int argc, char *argv[]) {
           virtmemLock();
           VirtmemReservation *rv2 = virtmemAddReservation(g_oc_win2, g_oc_win2_sz);
           virtmemUnlock();
-          if (rv2 && oc_arena_add_window(g_oc_win2, g_oc_win2_sz))
+          if (rv2 && oc_arena_add_window(g_oc_win2, g_oc_win2_sz)) {
             debugPrintf("[oc] ARMED window 2: %u MB @ %p (total window VA %u MB)\n",
                         (unsigned)(g_oc_win2_sz >> 20), g_oc_win2,
                         (unsigned)((winsz + g_oc_win2_sz) >> 20));
+          } else if (rv2) {
+            virtmemLock();
+            virtmemRemoveReservation(rv2);
+            virtmemUnlock();
+          }
         }
-      }
-      else
+      } else {
+        virtmemLock();
+        virtmemRemoveReservation(rv);
+        virtmemUnlock();
         debugPrintf("[oc] DISABLED: pool=%p init failed -> heap-backed only\n", pool);
+      }
     } else {
       debugPrintf("[oc] DISABLED: no usable stack hole (win=%p sz=%u MB rv=%p) -> heap-backed only\n",
                   win, (unsigned)(winsz >> 20), (void *)rv);
     }
   }
 
-  /* ---- map-region capability probe ---------------------------------------
-   * Single-run demand re-measured: 10 x 511 MB (5.0 GB), 8 succeeded, 2 failed
-   * -> the wall is ~1 GB short, NOT 16.5 GB (that figure summed several appended
-   * runs). Stack-region windows are nearly maxed (1920 of 2046 MB) and
-   * svcMapMemory is rejected in the ALIAS region (rc=0xdc01, geometry verified).
-   * The MAP region -- where the .so images themselves live -- was never tested.
-   *
-   * Walk the map region with svcQueryMemory for an unmapped >=32 MB gap,
-   * svcMapMemory-probe one heap page into it, and if usable arm an OC window
-   * there (up to 8 GB, clamped to the region). mmap_fake already routes
-   * reservations through oc_arena windows, so this extends capacity directly.
-   * A rejected probe changes nothing. */
-  {
-    /* libnx 4.5 names these InfoType 12/13 "AslrRegion" -- that region is where
-     * virtmemFindAslr places the .so images (switchbrew's map/aslr region). */
-    u64 mbase = 0, msize = 0;
-    svcGetInfo(&mbase, InfoType_AslrRegionAddress, CUR_PROCESS_HANDLE, 0);
-    svcGetInfo(&msize, InfoType_AslrRegionSize,    CUR_PROCESS_HANDLE, 0);
-    debugPrintf("[probe] region map base=0x%lx size=%u MB\n",
-                (unsigned long)mbase, (unsigned)(msize >> 20));
-
-    void *win = NULL; size_t winsz = 0;
-    if (mbase && msize > (64u << 20)) {
-      const uintptr_t lo = (uintptr_t)mbase, hi = lo + (uintptr_t)msize;
-      uintptr_t a = lo, cand = 0;
-      MemoryInfo mi; u32 pi;
-      for (unsigned iter = 0; a < hi && iter < 4096; iter++) {
-        if (R_FAILED(svcQueryMemory(&mi, &pi, a))) break;
-        if (mi.type == MemType_Unmapped) {
-          const uintptr_t gs = (mi.addr + 0xFFFull) & ~(uintptr_t)0xFFF;
-          const uintptr_t ge = mi.addr + mi.size;
-          if (ge > gs + (32u << 20) && gs >= lo && ge <= hi) { cand = gs; break; }
-        }
-        a = mi.addr + mi.size;
-        if (a <= lo) break;
-      }
-      debugPrintf("[probe] map gap candidate: 0x%lx\n", (unsigned long)cand);
-
-      if (cand) {
-        size_t want = (size_t)8 << 30;               /* 8 GB, clamped to region */
-        if (cand + want > hi) want = (size_t)(hi - cand) & ~(size_t)0xFFFFFull;
-        if (want >= (64u << 20)) {
-          void *src = memalign(0x1000, 0x1000);
-          if (src) {
-            *(volatile u32 *)src = 0x5A5A1234u;
-            Result rc = svcMapMemory((void *)cand, src, 0x1000);
-            if (R_SUCCEEDED(rc)) {
-              u32 v = *(volatile u32 *)cand;
-              Result u = svcUnmapMemory((void *)cand, src, 0x1000);
-              if (R_SUCCEEDED(u) && v == 0x5A5A1234u) { win = (void *)cand; winsz = want; }
-              debugPrintf("[probe] map svcMapMemory @0x%lx rc=0x%x read=0x%x unmap=0x%x -> %s\n",
-                          (unsigned long)cand, rc, v, u, win ? "USABLE" : "rejected");
-            } else {
-              debugPrintf("[probe] map svcMapMemory @0x%lx FAILED rc=0x%x\n",
-                          (unsigned long)cand, rc);
-            }
-            free(src);
-          }
-        }
-      }
-    }
-
-    if (win) {
-      virtmemLock();
-      VirtmemReservation *rv = virtmemAddReservation(win, winsz);
-      virtmemUnlock();
-      if (rv && oc_arena_add_window(win, winsz))
-        debugPrintf("[oc] ARMED map window: %u MB @ %p -- reservations are no "
-                    "longer bounded by the heap\n", (unsigned)(winsz >> 20), win);
-      else
-        debugPrintf("[oc] map window add FAILED (rv=%p)\n", (void *)rv);
-    }
-  }
+  /* NOTE: The legacy AslrRegion map-window probe was removed here. Because
+   * OC_NWIN==2 is already full after window 1 + window 2, whenever ASLR placed
+   * the probe's gap inside StackRegion it leaked an unfreed 8 GB
+   * virtmemAddReservation() over the remaining stack space, causing
+   * threadCreate() to fail and producing intermittent black screens on boot
+   * (especially via NSP forwarders). */
 
   /* AstroDX is a landscape game: report the real landscape panel size
    * (handheld 1280x720, docked 1920x1080) everywhere Unity reads dimensions. */
