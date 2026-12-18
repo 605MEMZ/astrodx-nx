@@ -2131,6 +2131,24 @@ int main(int argc, char *argv[]) {
    * so it can: strictly name-pattern matched, files only, never touching the data
    * tree, the current NRO, its libraries, prefs or the live logs. */
   nx_clean_game_folder();
+  /* First-boot default UI scale for Switch 720p/1080p: seed a minimal
+   * settings.json with Graphics.ui_scale_factor = 0.8 ONLY when settings.json
+   * does not yet exist. Existing saves are never modified, and AstroDX's
+   * Newtonsoft.Json loader fills all other settings from defaults (including
+   * keeping extracted_default_songs empty so Tutorial & Believing extract). */
+  {
+    const char *sp = nx_rp("/settings.json");
+    struct stat sst;
+    if (stat(sp, &sst) != 0) {
+      FILE *sf = fopen(sp, "wb");
+      if (sf) {
+        static const char kSeed[] = "{\n  \"Graphics\": {\n    \"ui_scale_factor\": 0.8\n  }\n}\n";
+        fwrite(kSeed, 1, sizeof(kSeed) - 1, sf);
+        fclose(sf);
+        debugPrintf("[boot] seeded default settings.json (ui_scale_factor=0.8)\n");
+      }
+    }
+  }
   debugPrintf("[boot] cwd was '%s' -> chdir(%s)=%d -> '%s'\n", cwd, DATA_ROOT, rc, cwd2);
     debugPrintf("[boot] reachable(%s): globalgamemanagers=%d metadata=%d unity_app_guid=%d\n",
                 _packed ? "pack" : "rel, pre-mount", reach_assets, reach_meta, reach_guid);
