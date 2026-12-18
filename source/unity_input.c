@@ -147,7 +147,11 @@ uint64_t input_dispatch_int(void *recv, const void *id_, va_list va){ const stru
   if (!e || e->tag!=UI_TAG) return 0;
 
   /* shared InputEvent base */
-  if (has(m,"getDeviceId")) return 0;
+  /* Phase 2: report device id 1 -- the Touchscreen InputDevice that jni_fake.c
+   * now registers (getInputDeviceIds/getDeviceIds -> int[]{1}). The engine
+   * looks the event's deviceId up in its device map and drops the event if the
+   * id is unknown, which 0 always was. */
+  if (has(m,"getDeviceId")) return 1;
   if (has(m,"getSource"))   return (uint64_t)(e->kind==KIND_MOTION?AINPUT_SOURCE_TOUCHSCREEN:AINPUT_SOURCE_KEYBOARD);
   /* Distinct: getDownTime is the gesture start, getEventTime is now. Checked in
    * this order because "getDownTime" also contains "getDown"-like substrings

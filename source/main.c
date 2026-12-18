@@ -1650,7 +1650,8 @@ static void nx_patch_memorysetup(void) {
  * Normalise lib/.so on both sides before comparing. */
 static int nx_extra_index(const char *name) {
   if (!name) return -1;
-  const char *n = name;
+  const char *slash = strrchr(name, '/');
+  const char *n = slash ? slash + 1 : name;
   if (!strncmp(n, "lib", 3)) n += 3;
   size_t len = strlen(n);
   if (len > 3 && !strcmp(n + len - 3, ".so")) len -= 3;
@@ -1745,6 +1746,28 @@ int nx_extra_load(const char *name) {
                 name, file, (void *)extra_mods[i].load_virtbase);
     return 1;
   }
+}
+
+/* Tagged handle for dlopen_fake/dlsym_fake: 0x1000 + i for extra_mods[i],
+ * (void*)1 for unknown libs, NULL for known plugin that failed to load.
+ * Android's dlopen returns a handle that the following dlsym() is scoped to.
+ * libbassopus.so and libbassflac.so export the SAME BASSplugin symbol, so a
+ * handle-blind dlsym folded them together (whichever module matched first
+ * answered for both, and the other plugin never got its entry point). With
+ * the handle naming the module, each plugin resolves against itself. */
+void *nx_extra_load_handle(const char *name) {
+  int idx = nx_extra_index(name);
+  if (idx < 0) return (void *)1;
+  int r = nx_extra_load(name);
+  if (r == 1) return (void *)(uintptr_t)(0x1000u + (unsigned)idx);
+  return NULL;
+}
+void *nx_extra_dlsym(void *handle, const char *symbol) {
+  uintptr_t h = (uintptr_t)handle;
+  if (!symbol || h < 0x1000u || h >= 0x1000u + (uintptr_t)NX_EXTRA_N) return NULL;
+  int idx = (int)(h - 0x1000u);
+  if (!extra_loaded[idx]) return NULL;
+  return (void *)so_try_find_addr_rx(&extra_mods[idx], symbol);
 }
 
 int main(int argc, char *argv[]) {

@@ -570,9 +570,12 @@ static void do_touch(void) {
     s_last_sample = st[0].sampling_number;
 
   if (fresh > 1) {                            /* how much we used to throw away */
-    static unsigned extra = 0, reported = 0;
+    /* Phase 2: log this ONCE (once the count is meaningful) -- it used to
+     * reprint every 600 samples and flood debug.log. */
+    static int logged = 0;
+    static unsigned extra = 0;
     extra += (unsigned)(fresh - 1);
-    if (extra - reported >= 600) { reported = extra;
+    if (!logged && extra >= 600) { logged = 1;
       logf_("nxdp: replayed %u extra touch samples so far (these were being "
             "dropped before; each one is a tap or a position we never saw)\n",
             extra); }

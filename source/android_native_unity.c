@@ -371,9 +371,12 @@ static void live_remove(int idx){
  * ITS Unity build -- but this build answers false to every event with 0 while the
  * same event shape is accepted elsewhere, so the trailing int is the one variable
  * left. NX_INJECT_TYPE lets one build flip it and the log records which value was
- * used, so the next run says definitively whether that argument is the gate. */
+ * used, so the next run says definitively whether that argument is the gate.
+ * Phase 2: back to 0 -- the standard Android UnityPlayer value -- now that the
+ * InputDevice (id=1) is registered and the event should be accepted on its own
+ * merits rather than by flipping this. */
 #ifndef NX_INJECT_TYPE
-#define NX_INJECT_TYPE 1
+#define NX_INJECT_TYPE 0
 #endif
 
 static void emit(inject_fn inject, void *env, void *thiz, int action){
@@ -382,10 +385,12 @@ static void emit(inject_fn inject, void *env, void *thiz, int action){
    * never moved), so the port ALSO delivers the press itself, straight to the uGUI
    * handler AstroDX.UI.Clickable exposes. Diagnostic bridge until engine input is
    * repaired: only DOWN triggers it, and it never affects the injection path. */
+#if 0 /* Phase 2: testing native InputSystem path */
   if ((action & AMOTION_ACTION_MASK) == AMOTION_ACTION_DOWN) {
     extern void nx_click_event(float sx, float sy);
     nx_click_event(g_live_x[0], g_live_y[0]);
   }
+#endif
   const uint8_t accepted = inject(env, thiz,
          unity_motionevent(action, g_live_n, g_live_id, g_live_x, g_live_y),
          NX_INJECT_TYPE);

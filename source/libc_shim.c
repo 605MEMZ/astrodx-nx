@@ -2870,33 +2870,32 @@ int getrusage_fake(int who, void *usage) { (void)who; if (usage) memset(usage, 0
  * game's schedule, and keep returning an opaque non-NULL handle. */
 void *dlopen_fake(const char *name, int flags) {
   (void)flags;
-  extern int nx_extra_load(const char *);   /* 1 loaded, 0 known-but-failed, -1 unknown */
+  extern void *nx_extra_load_handle(const char *); /* 0x1000+i loaded, NULL failed, (void*)1 unknown */
   if (!name) { debugPrintf("dlopen(NULL) -> self handle\n"); return (void *)0x1; }
   if (strcmp(name, "(self)") == 0 || strcmp(name, "self") == 0) {
     debugPrintf("dlopen(%s)\n", name);
     return (void *)0x1;
   }
-  int r = nx_extra_load(name);
-  if (r == 1) {
-    debugPrintf("dlopen(%s) -> loaded\n", name);
-    return (void *)0x1;
+  void *h = nx_extra_load_handle(name);
+  if (h && h != (void *)0x1) {
+    debugPrintf("dlopen(%s) -> loaded handle %p\n", name, h);
+    return h;
   }
-  if (r == 0) {                     /* a package plugin that really failed */
+  if (!h) {                     /* a package plugin that really failed */
     debugPrintf("dlopen(%s) -> failed\n", name);
     return NULL;
   }
   /* Not one of our plugins (libc.so, libm.so, ...). BASS does
    * dlopen("libc.so") and then dlsym()es __sF/fopen/... on the handle; returning
    * NULL there aborts its init and the game hangs with no audio. Every symbol
-   * lookup goes through dlsym_fake(), which ignores the handle and searches all
-   * loaded modules, so an opaque non-NULL handle is the correct answer. */
+   * lookup goes through dlsym_fake(), which falls back to searching all
+   * loaded modules for opaque handles, so (void*)0x1 is the right answer. */
   debugPrintf("dlopen(%s) -> fake handle (dlsym searches all modules)\n", name);
   return (void *)0x1;
 }
 int dlclose_fake(void *h) { (void)h; return 0; }
 const char *dlerror_fake(void) { return NULL; }
 void *dlsym_fake(void *handle, const char *symbol) {
-  (void)handle;
   if (!symbol) return NULL;
   /* Firebase SWIG stub resolver (firebase_stub.c) -- see step 2b below. */
   extern void *firebase_stub_lookup(const char *symbol);
@@ -2910,6 +2909,17 @@ void *dlsym_fake(void *handle, const char *symbol) {
     extern void *nx_bass_wrap_missing(const char *name);
     void *wm = nx_bass_wrap_missing(symbol);
     if (wm) return wm;
+  }
+  /* 0b) handle-scoped lookup for BASS add-ons (libbassopus.so / libbassflac.so
+   *     both export "BASSplugin", so handle-blind search collides them). */
+  {
+    extern void *nx_extra_dlsym(void *handle, const char *symbol);
+    void *mp = nx_extra_dlsym(handle, symbol);
+    if (mp) {
+      extern void *nx_bass_wrap(const char *name, void *real);
+      void *w = nx_bass_wrap(symbol, mp);
+      return w ? w : mp;
+    }
   }
   /* 1) a real export from a loaded module (il2cpp/unity/main, plus the BASS
    *    plugins). BASS calls get a thin tracing wrapper so the log says what

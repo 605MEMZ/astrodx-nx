@@ -109,7 +109,14 @@ static void *w_pluginloadw(const uint16_t *w, uint32_t flags) {
   for (; i + 1 < sizeof path && w[i]; i++) path[i] = (char)(w[i] < 0x80 ? w[i] : '?');
   path[i] = 0;
   debugPrintf("[bass] BASS_PluginLoadW(%s,0x%x)\n", path, flags);
-  return w_pluginload(path, flags);
+  /* Phase 2: we already converted the string to UTF-8, so the ANSI loader must
+   * NOT be told the pointer is UTF-16 -- BASS_UNICODE (0x80000000) left set
+   * made bassopus/bassflac reads the UTF-8 bytes as wide chars and fail. */
+  void *h = w_pluginload(path, flags & ~0x80000000u);
+  if (!h)
+    debugPrintf("[bass]   PluginLoadW error=%d\n",
+                B.errorgetcode ? B.errorgetcode() : -999);
+  return h;
 }
 
 /* Returns a tracing wrapper for the symbols above, or NULL to leave the caller's

@@ -1299,6 +1299,30 @@ static void *act_object(const FakeID *id, va_list va) {
    * signature ending in Class/Method/Field/Constructor, and that was worse
    * than the NULLs: the engine took those fakes as real and wedged before
    * frame 0 (3840 frames -> 0). Only add a case with a log line behind it. */
+  /* ---- Phase 2: a real Touchscreen InputDevice (id=1) for the New InputSystem
+   * Unity's New InputSystem (libunity.so:0x69a944) enumerates input devices at
+   * boot via InputManager.getInputDeviceIds() / InputDevice.getDeviceIds() and
+   * then looks each id up through InputDevice.getDevice(id). Both used to fall
+   * into the generic empty-array answer below (int[0]), so the engine believed
+   * there were zero input devices and rejected every MotionEvent we injected;
+   * MotionEvent.getDevice() likewise returned NULL. Serve ONE touchscreen with
+   * id 1 -- unity_input.c now reports getDeviceId()==1 so the two agree.
+   * PLACED BEFORE the generic array fallback on purpose. */
+  if ((!strcmp(id->name, "getInputDeviceIds") || !strcmp(id->name, "getDeviceIds")) &&
+      sig_returns(id->sig, "[I")) {
+    int32_t *arr = malloc(sizeof(int32_t));   /* adopted (freed) by free_ref */
+    if (!arr) return NULL;
+    arr[0] = 1;
+    return make_pri_array_adopt(arr, 1, 4);   /* int[] { 1 } */
+  }
+  if ((!strcmp(id->name, "getInputDevice") || !strcmp(id->name, "getDevice")) &&
+      sig_returns(id->sig, "Landroid/view/InputDevice;"))
+    return jni_make_object("android/view/InputDevice");
+  if (name_has(id->cls, "InputDevice")) {
+    if (!strcmp(id->name, "getName"))         return jni_make_string("Switch Touchscreen");
+    if (!strcmp(id->name, "getDescriptor"))   return jni_make_string("nx-touchscreen-1");
+    if (!strcmp(id->name, "getMotionRanges")) return jni_make_object("java/util/ArrayList");
+  }
   /* ---- ARRAY returns: empty array, never NULL ---------------------------
    * This is a Java-semantics fix, not a guess. `null.length` throws;
    * `new T[0].length` is 0 and every for-each over it is skipped. An empty
@@ -1501,6 +1525,28 @@ static juint act_int(const FakeID *id, va_list va) {
   // of trying to sign in against GMS that isn't there. (Not hit during boot --
   // Play Games activates on user action -- but correct for when it is.)
   if (name_has(id->name, "isGooglePlayServicesAvailable")) return 1; /* ConnectionResult.SERVICE_MISSING */
+  /* Phase 2: the Touchscreen InputDevice registered in act_object (id=1). The
+   * New InputSystem reads these off the object it got from getInputDevice(1);
+   * without them the device looks non-touch (or virtual / unbacked) and the
+   * engine drops its events again. Values mirror a real capacitive panel. */
+  if (name_has(id->cls, "InputDevice")) {
+    if (!strcmp(id->name, "getId"))          return 1;
+    if (!strcmp(id->name, "getSources"))     return 0x1002; /* AINPUT_SOURCE_TOUCHSCREEN */
+    if (!strcmp(id->name, "getKeyboardType"))return 0;      /* KEYBOARD_TYPE_NONE */
+    if (!strcmp(id->name, "isVirtual"))      return 0;
+    if (!strcmp(id->name, "getVendorId"))    return 1;
+    if (!strcmp(id->name, "getProductId"))   return 1;
+    if (!strcmp(id->name, "supportsSource")) return 1;
+  }
+  /* Phase 2: AudioManager volume. getStreamVolume(STREAM_MUSIC) fell to the
+   * INT-0 fallback, i.e. muted, so the game's own volume slider scaled
+   * everything to zero. Report a normal, non-muted device. */
+  if (name_has(id->cls, "AudioManager")) {
+    if (!strcmp(id->name, "getStreamVolume"))     return 15;
+    if (!strcmp(id->name, "getStreamMaxVolume"))  return 15;
+    if (!strcmp(id->name, "isStreamMute"))        return 0;
+    if (!strcmp(id->name, "getRingerMode"))       return 2;  /* RINGER_MODE_NORMAL */
+  }
   (void)va;
   // every other "is something open / clicked / ok" probe -> false/0
   jni_approx("INT-0", id);
