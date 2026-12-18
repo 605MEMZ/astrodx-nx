@@ -1531,7 +1531,7 @@ static void arena_dontneed_range(void *addr, size_t len) {
 // heap-backed arena, so if OC setup fails the engine runs exactly as before.
 // Because decommits are never observed, the pool is a no-reclaim bump allocator.
 // ===========================================================================
-#define OC_NWIN 2
+#define OC_NWIN 4
 #define OC_NOSRC 0xFFFFFFFFu
 typedef struct {
   uint8_t  *base;               // window base (64MB-aligned)
@@ -2068,7 +2068,7 @@ static void mmap_arena_free(void *addr, size_t len) {
 // sub-1MB il2cpp allocations that were failing and surfaces il2cpp's true mmap
 // appetite in the log to size the proper fix.
 #define MMAP_FALLBACK_MAX 4096
-static struct { void *ptr; size_t len; } g_fb[MMAP_FALLBACK_MAX];
+static struct { void *ptr; size_t len; size_t live; } g_fb[MMAP_FALLBACK_MAX];
 static int   g_fb_n = 0;
 static size_t g_fb_bytes = 0;
 static Mutex g_fb_lock;
@@ -2078,10 +2078,10 @@ static void *mmap_fallback(size_t length, int flags, int fd, long offset) {
   if (!q) return NULL;
   long got = 0;
   if (flags & BIONIC_MAP_ANONYMOUS) {
-    /* no full-block zero: the 511 MB Dynamic Heap walk blocks were forcing
-     * 2.5 GB of physical backing for pages Unity only writes ~30 MB into.
-     * Arena and OC blocks already hand big anon maps out un-zeroed. */
-    if (length < (64u << 20)) memset(q, 0, length);
+    /* POSIX MAP_ANONYMOUS MUST return zeroed memory; newlib heap blocks can
+     * hold 0xCD poison bytes from PHI_POISON_FREE, which crashed Unity's
+     * Dynamic Heap allocator on fallback blocks >= 64 MB (far=0xcdcdcdcd...). */
+    memset(q, 0, length);
   } else {
     if (fd >= 0) {
       long cur = lseek(fd, 0, SEEK_CUR);
@@ -2092,7 +2092,13 @@ static void *mmap_fallback(size_t length, int flags, int fd, long offset) {
     if ((size_t)got < length) memset((char *)q + got, 0, length - got);
   }
   mutexLock(&g_fb_lock);
-  if (g_fb_n < MMAP_FALLBACK_MAX) { g_fb[g_fb_n].ptr = q; g_fb[g_fb_n].len = length; g_fb_n++; g_fb_bytes += length; }
+  if (g_fb_n < MMAP_FALLBACK_MAX) {
+    g_fb[g_fb_n].ptr  = q;
+    g_fb[g_fb_n].len  = length;
+    g_fb[g_fb_n].live = length;
+    g_fb_n++;
+    g_fb_bytes += length;
+  }
   const size_t total = g_fb_bytes;
   mutexUnlock(&g_fb_lock);
   debugPrintf("[mmap] fallback %u KB -> %p  anon=%d fd=%d off=0x%lx got=%ld (total %u MB)\n",
@@ -2101,14 +2107,28 @@ static void *mmap_fallback(size_t length, int flags, int fd, long offset) {
   return q;
 }
 
-// returns 1 and frees if addr was a fallback allocation
-static int mmap_fallback_free(void *addr) {
+/* Handle munmap on a newlib fallback allocation, including Unity's partial
+ * head/tail alignment trims! Previously `if (g_fb[i].ptr == addr) free(addr)`
+ * freed the ENTIRE 191 MB block the instant Unity trimmed the unaligned head,
+ * poisoning Unity's live 64 MB-aligned interior with 0xCD -> immediate UAF! */
+static int mmap_fallback_free(void *addr, size_t len) {
+  uintptr_t a0 = (uintptr_t)addr;
+  uintptr_t a1 = a0 + len;
   mutexLock(&g_fb_lock);
   for (int i = 0; i < g_fb_n; i++) {
-    if (g_fb[i].ptr == addr) {
-      free(addr);
-      g_fb_bytes -= g_fb[i].len;
-      g_fb[i] = g_fb[--g_fb_n];
+    uintptr_t b0 = (uintptr_t)g_fb[i].ptr;
+    uintptr_t b1 = b0 + g_fb[i].len;
+    if (a0 < b1 && a1 > b0) {
+      uintptr_t o0 = a0 > b0 ? a0 : b0;
+      uintptr_t o1 = a1 < b1 ? a1 : b1;
+      size_t ov = (size_t)(o1 - o0);
+      if (ov >= g_fb[i].live) g_fb[i].live = 0;
+      else g_fb[i].live -= ov;
+      if (g_fb[i].live == 0) {
+        free(g_fb[i].ptr);
+        g_fb_bytes -= g_fb[i].len;
+        g_fb[i] = g_fb[--g_fb_n];
+      }
       mutexUnlock(&g_fb_lock);
       return 1;
     }
@@ -2406,7 +2426,7 @@ int munmap_fake(void *addr, size_t length) {
 }
 static int munmap_fake_impl(void *addr, size_t length) {
   fbmap_flush_len(addr, length, 1);   /* MUST run before the memory is released */
-  if (mmap_fallback_free(addr)) return 0;   // newlib fallback allocation
+  if (mmap_fallback_free(addr, length)) return 0;   // newlib fallback allocation
   if (oc_contains(addr)) {                   // stack-region OC reservation
     mutexLock(&g_mmap_lock);
     oc_free_locked(addr, length);

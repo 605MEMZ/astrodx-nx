@@ -509,17 +509,22 @@ static void *overcommit_reserve_window(size_t size) {
  * scan the region directly via svcQueryMemory for the largest 256MB-aligned
  * unmapped hole (and log the whole map for diagnosis). svcMapMemory only aliases
  * into the stack region, so the OC window must live here. */
-static void  *g_oc_win2    = NULL;   /* second-largest stack hole (OC window 2) */
-static size_t g_oc_win2_sz = 0;
+static void  *g_oc_extra_win[3] = { NULL, NULL, NULL };   /* OC windows 2..4 */
+static size_t g_oc_extra_sz[3]  = { 0, 0, 0 };
+static int    g_oc_extra_n      = 0;
 extern int oc_arena_add_window(void *window, size_t window_bytes);
 static void *oc_find_stack_window(size_t want, size_t *out_size) {
   *out_size = 0;
+  g_oc_extra_n = 0;
   u64 sbase = 0, ssize = 0;
   svcGetInfo(&sbase, InfoType_StackRegionAddress, CUR_PROCESS_HANDLE, 0);
   svcGetInfo(&ssize, InfoType_StackRegionSize,    CUR_PROCESS_HANDLE, 0);
   if (!sbase || !ssize) return NULL;
-  u64 end = sbase + ssize, a = sbase, best_a = 0, best_l = 0, sec_a = 0, sec_l = 0;
+  u64 ha[8], hl[8];
+  int nh = 0;
+  u64 end = sbase + ssize, a = sbase;
   int holes = 0, mapped = 0;
+  u64 best_l = 0;
   while (a < end) {
     MemoryInfo mi; u32 pi;
     if (R_FAILED(svcQueryMemory(&mi, &pi, a))) break;
@@ -528,40 +533,52 @@ static void *oc_find_stack_window(size_t want, size_t *out_size) {
     if (mi.type == MemType_Unmapped) {
       u64 hs = ms < sbase ? sbase : ms, he = me > end ? end : me;
       if (he > hs) {
-        if (he - hs > best_l) { sec_l = best_l; sec_a = best_a; best_l = he - hs; best_a = hs; }
-        else if (he - hs > sec_l) { sec_l = he - hs; sec_a = hs; }
+        u64 len = he - hs;
+        if (len > best_l) best_l = len;
         if (holes < 8)
           debugPrintf("[oc] stack hole %d: %p .. %p (%u MB)\n",
-                      holes++, (void *)hs, (void *)he, (unsigned)((he - hs) >> 20));
+                      holes, (void *)hs, (void *)he, (unsigned)(len >> 20));
+        holes++;
+        u64 al = (hs + (MMAP_ARENA_ALIGN - 1)) & ~(MMAP_ARENA_ALIGN - 1);
+        if (al < he) {
+          u64 av = (he - al) & ~(MMAP_ARENA_ALIGN - 1);
+          if (av >= MMAP_ARENA_ALIGN && nh < 8) { ha[nh] = al; hl[nh] = av; nh++; }
+        }
       }
     } else mapped++;
     a = me;
   }
   debugPrintf("[oc] stack scan: base=%p size=%u MB, %d holes, %d mapped spans, largest=%u MB\n",
               (void *)sbase, (unsigned)(ssize >> 20), holes, mapped, (unsigned)(best_l >> 20));
-  if (!best_a) return NULL;
-  if (sec_a) {   /* stash the runner-up for OC window 2 */
-    u64 a2 = (sec_a + (MMAP_ARENA_ALIGN - 1)) & ~(MMAP_ARENA_ALIGN - 1);
-    if (a2 < sec_a + sec_l) {
-      u64 v2 = ((sec_a + sec_l) - a2) & ~(MMAP_ARENA_ALIGN - 1);
-      if (v2 > want) v2 = want;
-      if (v2) { g_oc_win2 = (void *)a2; g_oc_win2_sz = v2; }
+  if (nh == 0) return NULL;
+  /* Sort usable 64MB-aligned holes descending by size. */
+  for (int i = 0; i < nh; i++) {
+    for (int j = i + 1; j < nh; j++) {
+      if (hl[j] > hl[i]) {
+        u64 ta = ha[i]; ha[i] = ha[j]; ha[j] = ta;
+        u64 tl = hl[i]; hl[i] = hl[j]; hl[j] = tl;
+      }
     }
   }
-  u64 aligned = (best_a + (MMAP_ARENA_ALIGN - 1)) & ~(MMAP_ARENA_ALIGN - 1);
-  if (aligned >= best_a + best_l) return NULL;
-  u64 avail = ((best_a + best_l) - aligned) & ~(MMAP_ARENA_ALIGN - 1);
-  /* Guarantee at least 96 MB of unreserved StackRegion VA for libnx
-   * threadCreate() (~35 MB needed for engine + Unity/IL2CPP/BASS threads),
-   * while preserving maximum OC window capacity when alignment/holes already
-   * leave >= 96 MB free. */
+  u64 avail = hl[0] > want ? want : hl[0];
+  u64 total_res = avail;
   const u64 min_free = (u64)96 << 20;
-  if (avail + (u64)g_oc_win2_sz + min_free > ssize && avail > MMAP_ARENA_ALIGN)
+  for (int k = 1; k < nh && g_oc_extra_n < 3; k++) {
+    u64 v = hl[k] > want ? want : hl[k];
+    if (total_res + v + min_free > ssize) {
+      if (ssize <= total_res + min_free) break;
+      v = (ssize - total_res - min_free) & ~(u64)(MMAP_ARENA_ALIGN - 1);
+      if (v < MMAP_ARENA_ALIGN) break;
+    }
+    g_oc_extra_win[g_oc_extra_n] = (void *)ha[k];
+    g_oc_extra_sz[g_oc_extra_n]  = (size_t)v;
+    g_oc_extra_n++;
+    total_res += v;
+  }
+  if (total_res + min_free > ssize && avail > MMAP_ARENA_ALIGN)
     avail -= MMAP_ARENA_ALIGN;
-  if (!avail) return NULL;
-  if (avail > want) avail = want;
-  *out_size = avail;
-  return (void *)aligned;
+  *out_size = (size_t)avail;
+  return (void *)ha[0];
 }
 
 /* Try to set up alias-region overcommit, recording each step's outcome into the
@@ -2269,17 +2286,19 @@ int main(int argc, char *argv[]) {
                     (unsigned)(g_mmap_arena_size >> 20),
                     (unsigned)((winsz + g_mmap_arena_size) >> 20),
                     pool_sz < OC_POOL_BYTES ? "  [stepped down from OC_POOL_BYTES]" : "");
-        if (g_oc_win2 && g_oc_win2_sz) {
+        size_t tot_va = winsz;
+        for (int e = 0; e < g_oc_extra_n; e++) {
           virtmemLock();
-          VirtmemReservation *rv2 = virtmemAddReservation(g_oc_win2, g_oc_win2_sz);
+          VirtmemReservation *rve = virtmemAddReservation(g_oc_extra_win[e], g_oc_extra_sz[e]);
           virtmemUnlock();
-          if (rv2 && oc_arena_add_window(g_oc_win2, g_oc_win2_sz)) {
-            debugPrintf("[oc] ARMED window 2: %u MB @ %p (total window VA %u MB)\n",
-                        (unsigned)(g_oc_win2_sz >> 20), g_oc_win2,
-                        (unsigned)((winsz + g_oc_win2_sz) >> 20));
-          } else if (rv2) {
+          if (rve && oc_arena_add_window(g_oc_extra_win[e], g_oc_extra_sz[e])) {
+            tot_va += g_oc_extra_sz[e];
+            debugPrintf("[oc] ARMED window %d: %u MB @ %p (total window VA %u MB)\n",
+                        e + 2, (unsigned)(g_oc_extra_sz[e] >> 20), g_oc_extra_win[e],
+                        (unsigned)(tot_va >> 20));
+          } else if (rve) {
             virtmemLock();
-            virtmemRemoveReservation(rv2);
+            virtmemRemoveReservation(rve);
             virtmemUnlock();
           }
         }
