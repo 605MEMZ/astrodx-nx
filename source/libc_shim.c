@@ -1544,10 +1544,9 @@ static OcWin    oc_win[OC_NWIN];
 static int      oc_nwin;        // 0 => OC disabled
 static uint8_t *oc_pool;        // shared commit-pool base (heap, page-aligned)
 static size_t   oc_pool_pages;  // pool capacity in pages
-static size_t   oc_pool_bump;   // next never-used pool page (bump)
-static uint32_t *oc_pool_next;  // free-list links, one per pool page
-static uint32_t oc_pool_freehead = OC_NOSRC;   // recycled pool pages
-static size_t   oc_pool_freecnt;
+static uint8_t *oc_pool_used;   // 1/page: currently mapped into an OC window
+static size_t   oc_pool_hint;   // rover for contiguous run search
+static size_t   oc_pool_freecnt;// currently unmapped pool pages
 static size_t   oc_live_pages;  // committed pages (diagnostic)
 
 // Called once from main() after the newlib heap exists. window = a reserved
@@ -1572,10 +1571,10 @@ int oc_arena_init(void *window, size_t window_bytes, void *pool, size_t pool_byt
   int ok = oc_add_window_locked(window, window_bytes);
   if (ok) {
     oc_pool = (uint8_t *)pool; oc_pool_pages = pool_bytes / MMAP_PAGE;
-    oc_pool_bump = 0; oc_live_pages = 0;
-    oc_pool_next = (uint32_t *)malloc(oc_pool_pages * sizeof(uint32_t));
-    oc_pool_freehead = OC_NOSRC; oc_pool_freecnt = 0;
-    if (!oc_pool_next) ok = 0;   /* recycling is mandatory: without it the pool leaks */
+    oc_pool_hint = 0; oc_live_pages = 0;
+    oc_pool_used = (uint8_t *)calloc(oc_pool_pages, 1);
+    oc_pool_freecnt = oc_pool_pages;
+    if (!oc_pool_used) ok = 0;   /* recycling is mandatory: without it the pool leaks */
   }
   mutexUnlock(&g_mmap_lock);
   return ok;
@@ -1638,14 +1637,15 @@ static void *oc_alloc_locked(size_t len, size_t *got) {
  * precisely the ABBA deadlock round 32 removed. */
 static volatile int    oc_fail_kind;          /* 0 none, 1 pool dry, 2 map fail */
 static volatile size_t oc_fail_need, oc_fail_live, oc_fail_pool;
+static volatile uint32_t oc_fail_rc;
 static volatile int    oc_note_pending;       /* 16 MB commit milestone         */
-static volatile size_t oc_note_live, oc_note_bump, oc_note_pool, oc_note_free;
+static volatile size_t oc_note_live, oc_note_pool, oc_note_free;
 
 static void oc_report_fail_unlocked(void) {
   if (oc_note_pending) {
     oc_note_pending = 0;
-    debugPrintf("[oc] committed %zu MB (pool %zu/%zu MB, recycled %zu MB free)\n",
-                oc_note_live, oc_note_bump, oc_note_pool, oc_note_free);
+    debugPrintf("[oc] committed %zu MB (live %zu/%zu MB, free %zu MB)\n",
+                oc_note_live, oc_note_live, oc_note_pool, oc_note_free);
   }
   const int k = oc_fail_kind;
   if (!k) return;
@@ -1658,9 +1658,49 @@ static void oc_report_fail_unlocked(void) {
                  "(live %zu MB of %zu MB pool) -- raise OC_POOL_BYTES in config.h\n",
                  oc_fail_need, oc_fail_live, oc_fail_pool);
   else
-    debugLogNote("[oc] svcMapMemory FAILED backing %zu pages "
+    debugLogNote("[oc] svcMapMemory FAILED rc=0x%x backing %zu pages "
                  "(live %zu MB of %zu MB pool)\n",
-                 oc_fail_need, oc_fail_live, oc_fail_pool);
+                 (unsigned)oc_fail_rc, oc_fail_need, oc_fail_live, oc_fail_pool);
+}
+
+/* Allocate a contiguous run of up to `want` free pages from `oc_pool_used[]`.
+ * Prefers a full `want`-page run starting at `oc_pool_hint` (wraps once); if
+ * fragmented, falls back to the longest contiguous free run so svcMapMemory
+ * maps big contiguous chunks rather than 4 KB single pages (which exhausted
+ * Horizon's KMemoryBlock slab and triggered 0xCE01 in nvservices on retry). */
+static int oc_pool_alloc_run(size_t want, uint32_t *out_srcpg, size_t *out_run) {
+  if (!oc_pool_used || oc_pool_freecnt == 0 || want == 0) return 0;
+  size_t best_i = 0, best_len = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    size_t i = pass ? 0 : oc_pool_hint;
+    size_t end = pass ? oc_pool_hint : oc_pool_pages;
+    while (i < end) {
+      if (oc_pool_used[i]) { i++; continue; }
+      size_t r = 1;
+      while (r < want && i + r < oc_pool_pages && !oc_pool_used[i + r]) r++;
+      if (r >= want) {
+        for (size_t k = 0; k < want; k++) oc_pool_used[i + k] = 1;
+        oc_pool_freecnt -= want;
+        oc_pool_hint = i + want;
+        if (oc_pool_hint >= oc_pool_pages) oc_pool_hint = 0;
+        *out_srcpg = (uint32_t)i;
+        *out_run = want;
+        return 1;
+      }
+      if (r > best_len) { best_i = i; best_len = r; }
+      i += r;
+    }
+  }
+  if (best_len > 0) {
+    for (size_t k = 0; k < best_len; k++) oc_pool_used[best_i + k] = 1;
+    oc_pool_freecnt -= best_len;
+    oc_pool_hint = best_i + best_len;
+    if (oc_pool_hint >= oc_pool_pages) oc_pool_hint = 0;
+    *out_srcpg = (uint32_t)best_i;
+    *out_run = best_len;
+    return 1;
+  }
+  return 0;
 }
 
 /* Returns 1 if every requested page is now backed, 0 if the pool ran dry.
@@ -1679,87 +1719,53 @@ static int oc_commit_locked(void *addr, size_t len) {
     size_t run = 0;
     while (i + run < cnt && !W->committed[first + i + run]) run++;
 
-    /* PHIGROS_STABILITY_R21_OC_CHUNK
-     * Avoid one large svcMapMemory alias operation.  The captured boot
-     * crash failed on a 4096-page (16 MiB) backing map even though only
-     * 105/512 MiB of the OC pool was live.  Existing accounting below
-     * advances i/oc_pool_bump, so limiting this run makes the same
-     * commit happen as a sequence of <=1 MiB mappings. */
+    /* Keep each svcMapMemory call <= 1 MiB (256 pages), while always mapping
+     * contiguous pool runs (even after recycling) so Horizon's KMemoryBlock
+     * count stays tiny. */
     {
       const size_t oc_map_chunk_pages = (1u * 1024u * 1024u) / MMAP_PAGE;
       if (run > oc_map_chunk_pages) run = oc_map_chunk_pages;
     }
-    if (oc_pool_bump + run > oc_pool_pages) {
-      /* not enough never-used pages: serve what we can from the free list */
-      if (oc_pool_freecnt == 0) {
-        /* Recorded, not logged: the caller emits it after releasing the mmap
-         * lock. This is the single most useful line there is when the game dies
-         * of a Unity out-of-memory -- OC_POOL_BYTES is inherited tuning (sized
-         * from PvZ Fusion's 551 MB live), so if it fires, raise it in config.h. */
-        oc_fail_kind = 1; oc_fail_need = run;
-        oc_fail_live = (oc_live_pages * MMAP_PAGE) >> 20;
-        oc_fail_pool = (oc_pool_pages * MMAP_PAGE) >> 20;
-        return 0;
-      }
-      run = 1;   /* free-list pages are not contiguous: one at a time */
-    }
-    uint32_t srcpg;
-    if (run == 1 && oc_pool_freehead != OC_NOSRC) {
-      srcpg = oc_pool_freehead;
-      oc_pool_freehead = oc_pool_next[srcpg];
-      oc_pool_freecnt--;
-    } else {
-      srcpg = (uint32_t)oc_pool_bump;
+    uint32_t srcpg = 0;
+    size_t got = 0;
+    if (!oc_pool_alloc_run(run, &srcpg, &got)) {
+      oc_fail_kind = 1; oc_fail_need = run;
+      oc_fail_live = (oc_live_pages * MMAP_PAGE) >> 20;
+      oc_fail_pool = (oc_pool_pages * MMAP_PAGE) >> 20;
+      return 0;
     }
     void *dst = W->base + (first + i) * MMAP_PAGE;
     void *src = oc_pool + (size_t)srcpg * MMAP_PAGE;
-    Result rc = svcMapMemory(dst, src, (u64)run * MMAP_PAGE);
+    Result rc = svcMapMemory(dst, src, (u64)got * MMAP_PAGE);
     if (R_FAILED(rc)) {
-      oc_fail_kind = 2; oc_fail_need = run;
+      oc_fail_kind = 2; oc_fail_need = got; oc_fail_rc = (uint32_t)rc;
       oc_fail_live = (oc_live_pages * MMAP_PAGE) >> 20;
       oc_fail_pool = (oc_pool_pages * MMAP_PAGE) >> 20;
-      if (srcpg != (uint32_t)oc_pool_bump) {   /* give the recycled page back */
-        oc_pool_next[srcpg] = oc_pool_freehead; oc_pool_freehead = srcpg; oc_pool_freecnt++;
-      }
+      for (size_t k = 0; k < got; k++) oc_pool_used[srcpg + k] = 0;
+      oc_pool_freecnt += got;
       return 0;
     }
-    memset(dst, 0, run * MMAP_PAGE);   // freshly committed anon must read as zero
-    for (size_t k = 0; k < run; k++) {
+    memset(dst, 0, got * MMAP_PAGE);   // freshly committed anon must read as zero
+    for (size_t k = 0; k < got; k++) {
       W->committed[first + i + k] = 1;
       W->srcpg[first + i + k] = srcpg + (uint32_t)k;
     }
-    if (srcpg == (uint32_t)oc_pool_bump) oc_pool_bump += run;
-    oc_live_pages += run;
-    /* Pre-existing hazard, deferred with the rest: this ran under g_mmap_lock,
-     * and logging takes the log lock and writes to SD -- the same lock order
-     * that deadlocked in round 32. It only fires on a 16 MB boundary, which is
-     * presumably why it never hit, but rare is not safe. */
-    if (((oc_live_pages * MMAP_PAGE) >> 24) != (((oc_live_pages - run) * MMAP_PAGE) >> 24)) {
+    oc_live_pages += got;
+    if (((oc_live_pages * MMAP_PAGE) >> 24) != (((oc_live_pages - got) * MMAP_PAGE) >> 24)) {
       oc_note_live = (oc_live_pages * MMAP_PAGE) >> 20;
-      oc_note_bump = (oc_pool_bump  * MMAP_PAGE) >> 20;
       oc_note_pool = (oc_pool_pages * MMAP_PAGE) >> 20;
       oc_note_free = (oc_pool_freecnt * MMAP_PAGE) >> 20;
       oc_note_pending = 1;
     }
-    i += run;
+    i += got;
   }
-  /* KEPT when the round-159 36-bit work was reverted (round 160), because this
-   * is not an address-space fix: the function is declared `int` and the success
-   * path had no `return` at all, so it handed back whatever happened to be in
-   * w0. That is undefined behaviour on any Switch. It is currently harmless
-   * only because both callers discard the result -- a landmine for whoever
-   * stops discarding it. `-Wall` reports `control reaches end of non-void
-   * function` as a warning, not an error, so it built for 150 rounds. */
   return 1;
 }
 
-// munmap of an OC range: reclaim only UNCOMMITTED pages (the tail-overflow slack
-// Unity trims after each over-map). Committed pages stay reserved+mapped (a small
-// bounded leak) so a later reservation can't collide with a live alias.
-/* Unmap committed pages and hand their pool pages back for reuse. */
+/* Unmap committed pages and hand their pool pages back as contiguous free runs. */
 static void oc_decommit_locked(void *addr, size_t len) {
   OcWin *W = oc_win_of(addr);
-  if (!W || !oc_pool_next) return;
+  if (!W || !oc_pool_used) return;
   size_t off   = (size_t)((uint8_t *)addr - W->base);
   size_t first = (off + MMAP_PAGE - 1) / MMAP_PAGE;   /* partial head page stays */
   size_t lastx = (off + len) / MMAP_PAGE;
@@ -1770,21 +1776,21 @@ static void oc_decommit_locked(void *addr, size_t len) {
     size_t run = 1;                                   /* batch contiguous dst+src */
     while (i + run < lastx && W->committed[i + run] &&
            W->srcpg[i + run] == W->srcpg[i] + run) run++;
+    uint32_t first_sp = W->srcpg[i];
     void *dst = W->base + i * MMAP_PAGE;
-    void *src = oc_pool + (size_t)W->srcpg[i] * MMAP_PAGE;
+    void *src = oc_pool + (size_t)first_sp * MMAP_PAGE;
     if (R_SUCCEEDED(svcUnmapMemory(dst, src, (u64)run * MMAP_PAGE))) {
-      /* ZERO the recycled pool pages. POSIX mmap-anon hands out zeroed pages,
-       * and Unity's Dynamic Heap allocator builds its block lists assuming
-       * that: recycled pages carrying the previous pool's data produced
-       * corrupted list nodes (values 0/1) and the unlink wrote to address 1
-       * (far=0x1, crash at libunity+0x41f760). */
       memset(src, 0, (size_t)run * MMAP_PAGE);
       for (size_t k = 0; k < run; k++) {
         uint32_t sp = W->srcpg[i + k];
-        oc_pool_next[sp] = oc_pool_freehead; oc_pool_freehead = sp; oc_pool_freecnt++;
+        if (sp < oc_pool_pages && oc_pool_used[sp]) {
+          oc_pool_used[sp] = 0;
+          oc_pool_freecnt++;
+        }
         W->committed[i + k] = 0; W->srcpg[i + k] = OC_NOSRC;
         if (oc_live_pages) oc_live_pages--;
       }
+      if (run >= 64 && first_sp < oc_pool_hint) oc_pool_hint = first_sp;
     }
     i += run;
   }
