@@ -860,7 +860,27 @@ static size_t z_strlen(const char *s) { return s ? strlen(s) : 0; }
 // libandroid (android_native.c)
 extern void *ALooper_prepare(int);
 extern int   ALooper_addFd(void *, int, int, int, void *, void *);
+extern int   ALooper_removeFd(void *, int);
 extern int   ALooper_pollOnce(int, int *, int *, void **);
+extern void *AChoreographer_getInstance(void);
+extern void  AChoreographer_postFrameCallback(void *, void (*)(long, void *), void *);
+extern void  AChoreographer_postFrameCallback64(void *, void (*)(int64_t, void *), void *);
+
+static char *gnu_strerror_r_fake(int errnum, char *buf, size_t buflen) {
+  const char *s = strerror(errnum);
+  if (!s) s = "error";
+  if (buf && buflen > 0) {
+    snprintf(buf, buflen, "%s", s);
+    return buf;
+  }
+  return (char *)s;
+}
+static ssize_t process_vm_readv_stub(pid_t pid, const void *lvec, unsigned long liovcnt,
+                                     const void *rvec, unsigned long riovcnt, unsigned long flags) {
+  (void)pid; (void)lvec; (void)liovcnt; (void)rvec; (void)riovcnt; (void)flags;
+  errno = ENOSYS;
+  return -1;
+}
 extern void  AInputQueue_attachLooper(void *, void *, int, void *, void *);
 extern void  AInputQueue_detachLooper(void *);
 extern int32_t AInputQueue_getEvent(void *, void **);
@@ -1618,7 +1638,18 @@ DynLibFunction dynlib_functions[] = {
 
   // --- libandroid: NativeActivity API (android_native.c) ---
   { "ALooper_prepare", (uintptr_t)&ALooper_prepare }, { "ALooper_addFd", (uintptr_t)&ALooper_addFd },
+  { "ALooper_removeFd", (uintptr_t)&ALooper_removeFd },
   { "ALooper_pollOnce", (uintptr_t)&ALooper_pollOnce },
+  { "AChoreographer_getInstance", (uintptr_t)&AChoreographer_getInstance },
+  { "AChoreographer_postFrameCallback", (uintptr_t)&AChoreographer_postFrameCallback },
+  { "AChoreographer_postFrameCallback64", (uintptr_t)&AChoreographer_postFrameCallback64 },
+  /* Unity 6.3 (6000.3.18f1) additional libc/math/syscall imports */
+  { "__gnu_strerror_r", (uintptr_t)&gnu_strerror_r_fake },
+  { "fseeko64", (uintptr_t)&fseeko }, { "ftello64", (uintptr_t)&ftello },
+  { "hypotf", (uintptr_t)&hypotf }, { "nextafter", (uintptr_t)&nextafter },
+  { "remainderf", (uintptr_t)&remainderf }, { "tanhf", (uintptr_t)&tanhf },
+  { "strncat", (uintptr_t)&strncat },
+  { "process_vm_readv", (uintptr_t)&process_vm_readv_stub },
   { "AInputQueue_attachLooper", (uintptr_t)&AInputQueue_attachLooper },
   { "AInputQueue_detachLooper", (uintptr_t)&AInputQueue_detachLooper },
   { "AInputQueue_getEvent", (uintptr_t)&AInputQueue_getEvent },

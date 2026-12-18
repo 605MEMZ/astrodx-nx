@@ -1775,8 +1775,8 @@ void nx_throw_report(void) {
 /* Install the GOT redirect. Verify-first: the slot must currently hold the real
  * function, otherwise nothing is written. */
 void nx_hook_cxa_throw(void) {
-  const uintptr_t OFF_FUNC = 0x0f93c90ull;   /* __cxa_throw body            */
-  const uintptr_t OFF_GOT  = 0x22ff770ull;   /* JUMP_SLOT for __cxa_throw   */
+  const uintptr_t OFF_FUNC = 0x11d9298ull;   /* __cxa_throw body (6000.3.18f1 / 2.2.0.0023) */
+  const uintptr_t OFF_GOT  = 0x279ebc8ull;   /* JUMP_SLOT for __cxa_throw */
   void *real = so_resolve_external("__cxa_throw");
   if (!real) { debugPrintf("[throw] __cxa_throw export not found\n"); return; }
   void **slot = (void **)((char *)real - OFF_FUNC + OFF_GOT);

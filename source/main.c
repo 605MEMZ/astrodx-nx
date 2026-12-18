@@ -41,7 +41,7 @@
 #include "unity_jni.h"        /* unity_prefs_tick / unity_prefs_sync */
 #include "android_native_unity.h"
 #include "opensles.h"
-#include "unity_entrypoints.h"
+#include "unity_entrypoints_63.h"
 #include "diag.h"
 #include "boot_probe.h"
 
@@ -1123,30 +1123,29 @@ static int nx_addr_readable(uintptr_t a) {
  * that is already patched is accepted, anything else is left alone.
  * ------------------------------------------------------------------------- */
 static void nx_patch_region_granularity(uintptr_t ub) {
+  /* Unity 6000.3.18f1 (AstroDX 2.2.0.0023) allocator sites: 256MB -> 64MB. */
   static const struct { uint32_t off, from, to; } G[] = {
-    { 0x41a4a4, 0x12be0009u, 0x12bf8009u },  /* LocalLowLevelAllocator::ReserveMemoryBlock  MOVN gran-1 */
-    { 0x41a4ac, 0x92648d36u, 0x92669536u },  /*   ... and ~(gran-1) */
-    { 0x41ad48, 0xd35cfc28u, 0xd35afc28u },  /* TLSAllocator::ThreadInitialize   lsr #28->#26 */
-    { 0x41ad4c, 0x52a20009u, 0x52a08009u },  /*   ... movz 0x1000->0x0400 */
-    { 0x41c7a4, 0x52a20009u, 0x52a08009u },  /* BucketAllocator ctor              movz */
-    { 0x41ea74, 0xd35cfd29u, 0xd35afd29u },  /* DynamicHeapAllocator ctor         lsr */
-    { 0x41ea78, 0x52a2000au, 0x52a0800au },  /*   ... movz */
-    { 0x41ef20, 0x12be000au, 0x12bf800au },  /* DynamicHeapAllocator::RequestLargeAllocMem MOVN */
-    { 0x41ef28, 0x92648d36u, 0x92669536u },  /*   ... and ~(gran-1) */
-    { 0x420f28, 0xd35cdc33u, 0xd35ad433u },  /* VirtualAllocator::MarkMemoryBlocks ubfx */
-    { 0x420f2c, 0xd35cfd15u, 0xd35afd15u },  /*   ... lsr */
-    { 0x420fbc, 0x52a20008u, 0x52a08008u },  /* VirtualAllocator::ReserveMemoryBlock movz 256MB */
-    { 0x4212f8, 0xd35cfc28u, 0xd35afc28u },  /* VirtualAllocator::GetMemoryBlockFromPointer lsr */
-    { 0x421308, 0x92646c28u, 0x92667428u },  /*   ... and 48-bit mask */
-    { 0x421310, 0xd35c9c2au, 0xd35a942au },  /*   ... ubfx */
-    { 0x421324, 0xb25c6febu, 0xb25e77ebu },  /*   ... -256*gran */
-    { 0x421328, 0xd35cdc29u, 0xd35ad429u },  /*   ... ubfx */
-    { 0x42132c, 0xf2a2000bu, 0xf2a0800bu },  /*   ... movk 0x1000->0x0400 */
-    { 0x42136c, 0xcb0a7108u, 0xcb0a6908u },  /*   ... sub lsl#28->lsl#26 */
-    { 0x421384, 0xd368fc28u, 0xd366fc28u },  /* VirtualAllocator::GetBlockInfoFromPointer L1 */
-    { 0x421394, 0xd35c9c29u, 0xd35a9429u },  /*   ... ubfx */
-    { 0x423048, 0xd368fc28u, 0xd366fc28u },  /* MemoryManager::Get*  L1 */
-    { 0x423060, 0xd35c9e89u, 0xd35a9689u },  /* MemoryManager::Get*  ubfx */
+    { 0xb9302c, 0x12be0009u, 0x12bf8009u },  /* LocalLowLevelAllocator::ReserveMemoryBlock MOVN gran-1 */
+    { 0xb9303c, 0x92648d35u, 0x92669535u },  /*   ... and ~(gran-1) */
+    { 0xb938bc, 0x52a20008u, 0x52a08008u },  /* TLSAllocator::ThreadInitialize movz 256MB->64MB */
+    { 0xb94a30, 0x52a20009u, 0x52a08009u },  /* BucketAllocator ctor movz 256MB->64MB */
+    { 0xb96b64, 0x52a20009u, 0x52a08009u },  /* DynamicHeapAllocator ctor movz 256MB->64MB */
+    { 0xb97030, 0x12be000cu, 0x12bf800cu },  /* DynamicHeapAllocator::RequestLargeAllocMem MOVN gran-1 */
+    { 0xb97068, 0x92648d17u, 0x92669517u },  /*   ... and ~(gran-1) */
+    { 0xb9889c, 0xd35cdc33u, 0xd35ad433u },  /* VirtualAllocator::MarkMemoryBlocks ubfx */
+    { 0xb988a4, 0xd35cfd15u, 0xd35afd15u },  /*   ... lsr */
+    { 0xb98948, 0x52a20008u, 0x52a08008u },  /* VirtualAllocator::ReserveMemoryBlock movz 256MB->64MB */
+    { 0xb98b78, 0xd35cfc28u, 0xd35afc28u },  /* VirtualAllocator::GetMemoryBlockFromPointer lsr */
+    { 0xb98b88, 0x92646c28u, 0x92667428u },  /*   ... and 48-bit mask */
+    { 0xb98b90, 0xd35c9c2au, 0xd35a942au },  /*   ... ubfx */
+    { 0xb98ba4, 0xd35cdc29u, 0xd35ad429u },  /*   ... ubfx */
+    { 0xb98ba8, 0xb25c6febu, 0xb25e77ebu },  /*   ... -256*gran */
+    { 0xb98bac, 0xf2a2000bu, 0xf2a0800bu },  /*   ... movk 0x1000->0x0400 */
+    { 0xb98bf0, 0xcb0a7108u, 0xcb0a6908u },  /*   ... sub lsl#28->lsl#26 */
+    { 0xb98c04, 0xd368fc28u, 0xd366fc28u },  /* VirtualAllocator::GetBlockInfoFromPointer L1 */
+    { 0xb98c14, 0xd35c9c29u, 0xd35a9429u },  /*   ... ubfx */
+    { 0xb9a5d4, 0xd368fc28u, 0xd366fc28u },  /* MemoryManager::GetAllocatorContainingPtr L1 */
+    { 0xb9a5ec, 0xd35c9e89u, 0xd35a9689u },  /*   ... ubfx */
   };
   const unsigned n = (unsigned)(sizeof(G) / sizeof(G[0]));
   int applied = 0, already = 0, skipped = 0;
@@ -2411,18 +2410,18 @@ int main(int argc, char *argv[]) {
   /* Force Unity AndroidVideoMedia into VideoMediaMemoryOutput (outputMode=1) so
    * VideoPlayer consumes planar I420 frames from our FFmpeg MediaNDK shim instead
    * of Android SurfaceTexture / GL_TEXTURE_EXTERNAL_OES.
-   * libunity+0x914198: `b.ne 0x9141ac` (0x540000a1) -> `b 0x9141e8` (0x14000014). */
+   * libunity+0xb86e88: `b.ne 0xb86e9c` (0x540000a1) -> `b 0xb86ed4` (0x14000013). */
   { uintptr_t ub_vid = (uintptr_t)unity_mod.load_virtbase;
-    volatile uint32_t *vs = (uint32_t *)(ub_vid + 0x914198u);
+    volatile uint32_t *vs = (uint32_t *)(ub_vid + 0xb86e88u);
     if (*vs == 0x540000a1u) {
-      uint32_t b_mem = 0x14000014u;
+      uint32_t b_mem = 0x14000013u;
       so_patch_code((void *)vs, &b_mem, sizeof b_mem);
       so_flush_caches(&unity_mod);
-      debugPrintf("[video] forced VideoMediaMemoryOutput (outputMode=1) @libunity+0x914198\n");
-    } else if (*vs == 0x14000014u) {
-      debugPrintf("[video] VideoMediaMemoryOutput already forced @libunity+0x914198\n");
+      debugPrintf("[video] forced VideoMediaMemoryOutput (outputMode=1) @libunity+0xb86e88\n");
+    } else if (*vs == 0x14000013u) {
+      debugPrintf("[video] VideoMediaMemoryOutput already forced @libunity+0xb86e88\n");
     } else {
-      debugPrintf("[video] SKIP VideoMediaMemoryOutput patch @libunity+0x914198: 0x%08x != 0x540000a1\n", *vs);
+      debugPrintf("[video] SKIP VideoMediaMemoryOutput patch @libunity+0xb86e88: 0x%08x != 0x540000a1\n", *vs);
     } }
 
   /* Catch managed exceptions at throw time. The boot flow dies on a

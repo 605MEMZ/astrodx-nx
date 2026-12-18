@@ -22,6 +22,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include <time.h>
 #include <switch.h>
 #include <GLES3/gl3.h> /* docked cursor overlay */
 #include "util.h"   /* debugPrintf */
@@ -185,6 +186,69 @@ int ALooper_pollOnce(int timeoutMillis, int *outFd, int *outEvents, void **outDa
 int ALooper_addFd(ALooper *l,int fd,int ident,int events,void *cb,void *data){
   (void)l;(void)fd;(void)ident;(void)events;(void)cb;(void)data; return 1; }
 int ALooper_removeFd(ALooper *l,int fd){ (void)l;(void)fd; return 1; }
+
+/* ==========================================================================
+ * NDK AChoreographer (Unity 6.3 Swappy / frame pacing looper)
+ * ========================================================================== */
+#define NX_CHOREO_MAX 16
+typedef struct {
+  void (*cb32)(long, void *);
+  void (*cb64)(int64_t, void *);
+  void *data;
+  int   is64;
+} NxChoreoItem;
+static Mutex        g_choreo_lk;
+static NxChoreoItem g_choreo_q[NX_CHOREO_MAX];
+static int          g_choreo_n = 0;
+
+void *AChoreographer_getInstance(void) {
+  return (void *)(uintptr_t)0x43484f52u;
+}
+void AChoreographer_postFrameCallback(void *choreo, void (*cb)(long, void *), void *data) {
+  (void)choreo;
+  if (!cb) return;
+  mutexLock(&g_choreo_lk);
+  if (g_choreo_n < NX_CHOREO_MAX) {
+    g_choreo_q[g_choreo_n].cb32 = cb;
+    g_choreo_q[g_choreo_n].cb64 = NULL;
+    g_choreo_q[g_choreo_n].data = data;
+    g_choreo_q[g_choreo_n].is64 = 0;
+    g_choreo_n++;
+  }
+  mutexUnlock(&g_choreo_lk);
+}
+void AChoreographer_postFrameCallback64(void *choreo, void (*cb)(int64_t, void *), void *data) {
+  (void)choreo;
+  if (!cb) return;
+  mutexLock(&g_choreo_lk);
+  if (g_choreo_n < NX_CHOREO_MAX) {
+    g_choreo_q[g_choreo_n].cb32 = NULL;
+    g_choreo_q[g_choreo_n].cb64 = cb;
+    g_choreo_q[g_choreo_n].data = data;
+    g_choreo_q[g_choreo_n].is64 = 1;
+    g_choreo_n++;
+  }
+  mutexUnlock(&g_choreo_lk);
+}
+void nx_choreo_pump(void) {
+  NxChoreoItem local[NX_CHOREO_MAX];
+  int n = 0;
+  mutexLock(&g_choreo_lk);
+  n = g_choreo_n;
+  if (n > 0) {
+    memcpy(local, g_choreo_q, (size_t)n * sizeof(local[0]));
+    g_choreo_n = 0;
+  }
+  mutexUnlock(&g_choreo_lk);
+  if (n <= 0) return;
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  int64_t now_ns = (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+  for (int i = 0; i < n; i++) {
+    if (local[i].is64 && local[i].cb64) local[i].cb64(now_ns, local[i].data);
+    else if (local[i].cb32)             local[i].cb32((long)now_ns, local[i].data);
+  }
+}
 
 /* ==========================================================================
  * Sensors -- report none. (CR3 imported no ASensorManager; Unity does, so these

@@ -118,6 +118,7 @@ static int64_t AImage_getTimestamp(void) { NOTSUP("AImage_getTimestamp"); return
  *   on a queue nothing ever posts to is how you wedge a worker (this is the
  *   same failure mode as PORTING.md sec 6o's indefinite pthread_cond_wait).  */
 #define ALOOPER_POLL_TIMEOUT (-3)
+extern void nx_choreo_pump(void);
 static int ALooper_pollAll_fake(int timeoutMillis, int *outFd,
                                 int *outEvents, void **outData)
 {
@@ -126,6 +127,7 @@ static int ALooper_pollAll_fake(int timeoutMillis, int *outFd,
   if (outData)   *outData = NULL;
   if (timeoutMillis < 0 || timeoutMillis > 16) timeoutMillis = 16; /* one frame */
   if (timeoutMillis > 0) usleep((useconds_t)timeoutMillis * 1000);
+  nx_choreo_pump();
   return ALOOPER_POLL_TIMEOUT;
 }
 

@@ -176,9 +176,9 @@ static const NxPatchWord PHI_BRANCH_FORCES[] = { { 0, 0, 0 } };  /* placeholder 
  * Structurally identical to PvZ's +0x3c09c18/+0x3c0abe8 and Fruit Ninja's
  * +0x34f1e80/+0x34f2730 pairs; the VALUES are ours.
  */
-#define PHI_IL2CPP_VM_GLOBAL      0x27299d0  /* g_javavm (2022.3.62f1): adrp 0x2729000+#0x9d0 in JNI_OnLoad */
-#define PHI_IL2CPP_HANDLER_SLOT   0x272a308  /* 2022.3: helper 0xedd7a8 adrp 0x272a000+#0x308 */
-#define PHI_IL2CPP_HANDLER_FN     0xead1e0   /* 2022.3: adr x0, 0xead1e0 in JNI_OnLoad */
+#define PHI_IL2CPP_VM_GLOBAL      0x2a15fa0  /* g_javavm (6000.3.18f1 / 2.2.0.0023): JNI_OnLoad @ 0x1116c38 */
+#define PHI_IL2CPP_HANDLER_SLOT   0x2a15f80  /* 6000.3.18f1: JNI_OnLoad handler slot */
+#define PHI_IL2CPP_HANDLER_FN     0x1116c7c  /* 6000.3.18f1: adr x0, 0x1116c7c in JNI_OnLoad */
 #define PHI_HAVE_IL2CPP_VM        1
 
 /* ===========================================================================
@@ -255,18 +255,19 @@ static const NxPatchWord PHI_BRANCH_FORCES[] = { { 0, 0, 0 } };  /* placeholder 
  * in debug.log -- these have gone stale (game updated?). Re-run
  * tools/derive_gc_bridge.py.
  */
-#define GC_RETRY_SIGNALS_OFF_PHI 0x2508da8 /* .data GC_retry_signals (2022.3, inferred: 4B before signals) */
-#define GC_START_ACK_OFF_PHI     0x2508da8 /* alias of GC_RETRY_SIGNALS (2022.3) */
-#define GC_SUSPEND_SIG_OFF_PHI   0x2508dac /* DERIVED: GC_suspend_all ldr w1,[x24,#3500], x24=0x2508000 */
-#define GC_RESTART_SIG_OFF_PHI   0x2508db0 /* DERIVED: GC_start_world ldr w1,[x24,#3504] */
-#define GC_ACK_SEM_OFF_PHI       0x2728f80 /* DERIVED: sem_wait target in GC_start_world (threads-0x20) */
-#define GC_STOP_COUNT_OFF_PHI    0x2728f70 /* DERIVED: ldr x9,[x23,#3952], x23=0x2728000 (threads-0x30) */
-#define GC_RESTART_SEM_OFF_PHI   0x2728f90 /* .bss handler waits here -- INFERRED
-                                            * by layout (ack + 0x10, the same
-                                            * delta Fruit Ninja has). Not
-                                            * independently confirmed; used
-                                            * only by the handler path.        */
-#define GC_THREADS_OFF_PHI       0x2728fa0 /* DERIVED: adrp 0x2728000 + #0xfa0 in GC_suspend_all */
+/* Unity 6000.3.18f1 (AstroDX 2.2.0.0023) libil2cpp: GC_suspend_all/GC_start_world
+ * at 0x1167260..0x116764c. Same three-globals + semaphore layout as 2022.3,
+ * just at the 6.3 addresses. */
+#define GC_RETRY_SIGNALS_OFF_PHI 0x2a07390 /* .data GC_retry_signals (6.3; 4B before signals) */
+#define GC_START_ACK_OFF_PHI     0x2a07390 /* alias of GC_RETRY_SIGNALS (6.3) */
+#define GC_SUSPEND_SIG_OFF_PHI   0x2a07394 /* DERIVED (6.3): GC_suspend_all signal word */
+#define GC_RESTART_SIG_OFF_PHI   0x2a07398 /* DERIVED (6.3): GC_start_world signal word */
+#define GC_ACK_SEM_OFF_PHI       0x2c2a030 /* DERIVED (6.3): sem_wait target (threads-0x20) */
+#define GC_STOP_COUNT_OFF_PHI    0x2c2a020 /* DERIVED (6.3): GC_stop_count (threads-0x30) */
+#define GC_RESTART_SEM_OFF_PHI   0x2c2a040 /* .bss handler waits here (ack + 0x10, same
+                                            * delta Fruit Ninja has). Used only by
+                                            * the handler path.                   */
+#define GC_THREADS_OFF_PHI       0x2c2a050 /* DERIVED (6.3): GC_threads[] in GC_suspend_all */
 /* GC_thread field offsets, read directly off the walk above. Same layout as
  * Fruit Ninja / acpc: next +0x00, id +0x08, last_stop_count +0x10,
  * stack_ptr +0x18, flags bytes at +0x20/+0x21. */

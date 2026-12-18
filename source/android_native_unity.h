@@ -38,6 +38,11 @@ int      ALooper_pollOnce(int, int *, int *, void **);
 int      ALooper_addFd(ALooper *, int, int, int, void *, void *);
 int      ALooper_removeFd(ALooper *, int);
 
+void    *AChoreographer_getInstance(void);
+void     AChoreographer_postFrameCallback(void *choreo, void (*cb)(long, void *), void *data);
+void     AChoreographer_postFrameCallback64(void *choreo, void (*cb)(int64_t, void *), void *data);
+void     nx_choreo_pump(void);
+
 void *ASensorManager_getInstance(void);
 void *ASensorManager_getInstanceForPackage(const char *);
 int   ASensorManager_getSensorList(void *, void **);

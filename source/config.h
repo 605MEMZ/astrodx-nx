@@ -135,12 +135,12 @@
  * is not staged at all, and the next check is about to say so with a path.
  *
  * Covered by tools/test/run.sh. */
-#define GAME_FOLDER  "astrodx2022"   /* 2022.3 build lives beside the 6.3 one */
+#define GAME_FOLDER  "astrodx220"   /* Unity 6.3 (2.2.0) build folder */
 
 /* Bump when shipping. Printed at compile time (#pragma message in main.c)
  * and at boot, so a stale source tree is obvious from either the build
  * output or debug.log. */
-#define PHI_SRC_REV   "phigros-r1.1-audiodiag"
+#define PHI_SRC_REV   "astrodx-u6-p1"
 
 /* ---- Android package name -- VERIFY THIS AGAINST YOUR APK -----------------
  * Returned by our fake getPackageName(). Unity surfaces it as
@@ -433,8 +433,9 @@
  * (debugLogForceOn() in __libnx_exception_handler), so a fault still writes a
  * full [xd] dump to debug.log. What is gone is the per-frame and per-JNI-call
  * chatter, which on a long session was both a lot of SD writes and a real
- * source of jitter on a 3-core machine. Set back to 1 to diagnose. */
-#define DEBUG_LOG 0
+ * source of jitter on a 3-core machine. Set back to 1 to diagnose.
+ * Unity 6.3 bring-up (astrodx-u6-p1): verbose logging ON for diagnostics. */
+#define DEBUG_LOG 1
 
 /* GC stop-the-world (round 100).
  *
