@@ -206,7 +206,8 @@ static const NxPatchWord PHI_BRANCH_FORCES[] = { { 0, 0, 0 } };  /* placeholder 
  * 0xA9BF4FFE. Returning "pacing not active" is how the Zookeeper base already
  * boots -- it never enables Swappy.
  */
-#define PHI_PACING_GETTER     0x69c12c   /* Swappy::IsEnabledAndActive() */
+#define PHI_PACING_GETTER     0x76a1d4   /* 6000.3.18f1: Swappy::IsSupported() */
+#define PHI_CHOREO_GETTER     0x78018c   /* 6000.3.18f1: GetChoreographer() */
 
 /* ===========================================================================
  * 4. Boehm GC stop-the-world bridge  -- DERIVED, HIGH confidence

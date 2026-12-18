@@ -2499,13 +2499,25 @@ int main(int argc, char *argv[]) {
      * the disabled path -> plain eglSwapBuffers, no pacing threads, no join. This is
      * how the Zookeeper base already boots (it never enables Swappy). Verify-first:
      * patch only if the prologue is the expected `stp x30,x19,[sp,#-0x10]!`. */
-    if (*(volatile uint32_t *)(ub + PHI_PACING_GETTER) == 0xA9BF4FFEu) {
+    if (*(volatile uint32_t *)(ub + PHI_PACING_GETTER) == 0xF81F0FFEu) {
       uint32_t off_pacing[2] = { 0x52800000u /* mov w0,#0 */, 0xD65F03C0u /* ret */ };
       so_patch_code((void *)(ub + PHI_PACING_GETTER), off_pacing, sizeof off_pacing);
-      debugPrintf("[pace] frame-pacing (Swappy) force-disabled @libunity+PHI_PACING_GETTER\n");
+      so_flush_caches(&unity_mod);
+      debugPrintf("[pace] frame-pacing (Swappy::IsSupported) force-disabled @libunity+0x%x\n",
+                  (unsigned)PHI_PACING_GETTER);
     } else {
-      debugPrintf("[pace] SKIP Swappy-disable: +pacing = 0x%08x, not `stp x30,x19` -- "
-                  "libunity differs (see PORTING)\n", *(volatile uint32_t *)(ub + PHI_PACING_GETTER));
+      debugPrintf("[pace] SKIP Swappy-disable: +pacing = 0x%08x, expected 0xF81F0FFE\n",
+                  *(volatile uint32_t *)(ub + PHI_PACING_GETTER));
+    }
+    if (*(volatile uint32_t *)(ub + PHI_CHOREO_GETTER) == 0xD10303FFu) {
+      uint32_t off_choreo[2] = { 0xD2800000u /* mov x0,#0 */, 0xD65F03C0u /* ret */ };
+      so_patch_code((void *)(ub + PHI_CHOREO_GETTER), off_choreo, sizeof off_choreo);
+      so_flush_caches(&unity_mod);
+      debugPrintf("[pace] Java Choreographer force-disabled (GetChoreographer -> NULL) @libunity+0x%x\n",
+                  (unsigned)PHI_CHOREO_GETTER);
+    } else {
+      debugPrintf("[pace] SKIP Choreo-disable: +choreo = 0x%08x, expected 0xD10303FF\n",
+                  *(volatile uint32_t *)(ub + PHI_CHOREO_GETTER));
     }
 
     /* fbstub66: neutralise FMOD's OpenSL buffer-geometry validation.
