@@ -434,7 +434,7 @@
  * full [xd] dump to debug.log. What is gone is the per-frame and per-JNI-call
  * chatter, which on a long session was both a lot of SD writes and a real
  * source of jitter on a 3-core machine. Set back to 1 to diagnose. */
-#define DEBUG_LOG 1
+#define DEBUG_LOG 0
 
 /* GC stop-the-world (round 100).
  *
@@ -467,7 +467,7 @@
  * longer pauses in exchange.
  *
  * 0 restores the game's shipped setting. */
-#define PHI_GC_NON_INCREMENTAL 1
+#define PHI_GC_NON_INCREMENTAL 0
 
 /* High-volume per-operation traces. These were invaluable for the black-screen /
  * boot-hang triage but are catastrophic for load speed once the game runs: every

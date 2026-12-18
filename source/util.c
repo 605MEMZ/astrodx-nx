@@ -209,10 +209,12 @@ int debugPrintf(char *text, ...) {
 
 #else   /* DEBUG_LOG 0 -- silent build: nothing is ever opened or written */
 
+volatile int g_log_nolock = 0;
 int  debugPrintf(char *text, ...)   { (void)text; return 0; }
 int  debugLogNote(char *text, ...)  { (void)text; return 0; }
 void debugLogForceOn(void)          { }
 void debugLogFlush(void)            { }
+void debugLogFlushNolock(void)      { }
 void debugLogClose(void)            { }
 /* The GC stop-the-world safety check asks whether the log lock is free before
  * it trusts a pause. With logging compiled out the lock does not exist and can
