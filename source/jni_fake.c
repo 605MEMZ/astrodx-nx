@@ -384,7 +384,7 @@ static void *reg_bitmap(FakeBitmap *b) { return reg_local(b); }
 // interned classes + singletons
 // ---------------------------------------------------------------------------
 
-#define MAX_CLASSES 128
+#define MAX_CLASSES 256
 static FakeClass class_pool[MAX_CLASSES];
 static int class_count = 0;
 
@@ -470,7 +470,7 @@ static void *get_classloader_obj(void) {
 // method/field ID pool (class-aware)
 // ---------------------------------------------------------------------------
 
-#define MAX_IDS 512
+#define MAX_IDS 1024
 static FakeID id_pool[MAX_IDS];
 
 static int id_count = 0;
@@ -1215,6 +1215,21 @@ static void *act_object(const FakeID *id, va_list va) {
     return get_asset_manager_obj();
   if (name_has(id->name, "ClassLoader") || sig_returns(id->sig, "Ljava/lang/ClassLoader;"))
     return get_classloader_obj();
+  /* Unity 6.3 resolves Android classes via Class.forName(name, init, loader)
+   * instead of FindClass(). Intern the real slash-normalized class name so
+   * IsInstanceOf(KeyEvent/MotionEvent), PackageManager.hasSystemFeature,
+   * InputDevice, Build$VERSION.SDK_INT, SharedPreferences, etc. all match! */
+  if (!strcmp(id->name, "forName") && sig_returns(id->sig, "Ljava/lang/Class;")) {
+    const char *raw = first_string_arg(id->sig, va);
+    if (raw && raw[0]) {
+      char norm[256];
+      size_t n = 0;
+      for (; raw[n] && n < sizeof(norm) - 1; n++)
+        norm[n] = (raw[n] == '.') ? '/' : raw[n];
+      norm[n] = '\0';
+      return intern_class(norm);
+    }
+  }
   if (sig_returns(id->sig, "Ljava/lang/Class;"))
     return intern_class("java/lang/Object");
   // version / package / device / storage strings
