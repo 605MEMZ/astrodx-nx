@@ -17,6 +17,8 @@
 #include <stddef.h>
 #include <stdio.h>   /* snprintf for phi_audio_stats */
 #include <math.h>
+#include <malloc.h>
+#include <switch.h>
 #include <SDL2/SDL.h>
 
 #include "config.h"
@@ -636,44 +638,95 @@ static void SDLCALL audio_callback(void *ud, Uint8 *stream, int len) {
   }
 }
 
+/* Native libnx audout backend (replaces SDL2's SDL_switchaudio.c, whose
+ * SWITCHAUDIO_PlayDevice loops `while (wavebuf[idx].state != Playing)` and
+ * hangs forever whenever a CPU stall lets a 21ms wavebuf jump Waiting->Done
+ * without ever observing Playing). Triple-buffered 48kHz S16LE via audout
+ * drains all released buffers cleanly and can never miss a state transition. */
+#define NX_AUDOUT_NBUFS  3
+#define NX_AUDOUT_FRAMES PHI_AUDIO_CALLBACK_FRAMES
+#define NX_AUDOUT_BYTES  (NX_AUDOUT_FRAMES * 4u)
+#define NX_AUDOUT_STRIDE ((NX_AUDOUT_BYTES + 0xFFFu) & ~0xFFFu)
+
+static volatile int   g_audout_run = 0;
+static int            g_audout_thr_started = 0;
+static Thread         g_audout_thr;
+static AudioOutBuffer g_audout_bufs[NX_AUDOUT_NBUFS];
+static uint8_t       *g_audout_mem = NULL;
+
+static void audout_thread_fn(void *arg) {
+  (void)arg;
+  for (int i = 0; i < NX_AUDOUT_NBUFS; i++) {
+    audio_callback(NULL, (Uint8 *)g_audout_bufs[i].buffer, (int)NX_AUDOUT_BYTES);
+    audoutAppendAudioOutBuffer(&g_audout_bufs[i]);
+  }
+  while (g_audout_run) {
+    AudioOutBuffer *rel = NULL;
+    u32 cnt = 0;
+    int drained = 0;
+    while (g_audout_run && R_SUCCEEDED(audoutGetReleasedAudioOutBuffer(&rel, &cnt)) && cnt > 0 && rel) {
+      audio_callback(NULL, (Uint8 *)rel->buffer, (int)NX_AUDOUT_BYTES);
+      audoutAppendAudioOutBuffer(rel);
+      drained = 1;
+    }
+    if (drained) continue;
+    rel = NULL; cnt = 0;
+    Result rc = audoutWaitPlayFinish(&rel, &cnt, 50000000ULL);
+    if (R_SUCCEEDED(rc) && cnt > 0 && rel) {
+      audio_callback(NULL, (Uint8 *)rel->buffer, (int)NX_AUDOUT_BYTES);
+      audoutAppendAudioOutBuffer(rel);
+    }
+  }
+}
+
 static void ensure_device(int rate) {
-  (void)rate; // players run at mixed rates (22050/44100); open at the Switch's
-              // native 48000 and resample each player in mix_player instead of
-              // letting the first player pin the device rate.
+  (void)rate;
   if (!g_reg_lock)
     g_reg_lock = SDL_CreateMutex();
   if (g_dev)
     return;
-  if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
-    debugPrintf("opensles: SDL audio init failed: %s\n", SDL_GetError());
+  Result rc = audoutInitialize();
+  if (R_FAILED(rc)) {
+    debugPrintf("opensles: audoutInitialize failed rc=0x%x\n", (unsigned)rc);
     return;
   }
-  SDL_AudioSpec want, have;
-  SDL_zero(want);
-  want.freq = PHI_AUDIO_DEVICE_RATE;
-  want.format = AUDIO_S16SYS;
-  want.channels = 2;
-  want.samples = PHI_AUDIO_CALLBACK_FRAMES;
-  want.callback = audio_callback;
-  /* ALLOW_FREQUENCY_CHANGE: if the backend cannot do the requested rate it
-   * substitutes its own instead of failing the open, and g_dev_rate follows so
-   * mix_player's resampler stays correct. Degrades to resampling, never to
-   * silence. (CloverPit needed this because its FMOD ran at 24000; ours is
-   * already 48000 end-to-end, so it should be a no-op here -- but a no-op that
-   * costs nothing and removes a whole failure mode is worth having.) */
-  g_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have,
-                              SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
-  if (!g_dev) {
-    debugPrintf("opensles: SDL_OpenAudioDevice failed: %s\n", SDL_GetError());
+  rc = audoutStartAudioOut();
+  if (R_FAILED(rc)) {
+    debugPrintf("opensles: audoutStartAudioOut failed rc=0x%x\n", (unsigned)rc);
+    audoutExit();
     return;
   }
-  g_dev_rate = have.freq;
-  debugPrintf("[fmod] SDL device: asked %d Hz / %d frames, got %d Hz / %d frames, %d ch%s\n",
-              PHI_AUDIO_DEVICE_RATE, PHI_AUDIO_CALLBACK_FRAMES,
-              have.freq, have.samples, have.channels,
-              have.freq == PHI_AUDIO_DEVICE_RATE ? " (no resampling)"
-                                                 : " (mix_player will resample)");
-  SDL_PauseAudioDevice(g_dev, 0);
+  u32 sr = audoutGetSampleRate();
+  g_dev_rate = (sr > 0) ? (int)sr : PHI_AUDIO_DEVICE_RATE;
+  g_audout_mem = (uint8_t *)memalign(0x1000, (size_t)NX_AUDOUT_NBUFS * NX_AUDOUT_STRIDE);
+  if (!g_audout_mem) {
+    debugPrintf("opensles: audout buffer alloc failed\n");
+    audoutStopAudioOut();
+    audoutExit();
+    return;
+  }
+  memset(g_audout_mem, 0, (size_t)NX_AUDOUT_NBUFS * NX_AUDOUT_STRIDE);
+  for (int i = 0; i < NX_AUDOUT_NBUFS; i++) {
+    g_audout_bufs[i].next        = NULL;
+    g_audout_bufs[i].buffer      = g_audout_mem + (size_t)i * NX_AUDOUT_STRIDE;
+    g_audout_bufs[i].buffer_size = NX_AUDOUT_STRIDE;
+    g_audout_bufs[i].data_size   = NX_AUDOUT_BYTES;
+    g_audout_bufs[i].data_offset = 0;
+  }
+  g_audout_run = 1;
+  rc = threadCreate(&g_audout_thr, audout_thread_fn, NULL, NULL, 128 * 1024, 0x28, -2);
+  if (R_FAILED(rc) || R_FAILED(rc = threadStart(&g_audout_thr))) {
+    debugPrintf("opensles: audout thread failed rc=0x%x\n", (unsigned)rc);
+    g_audout_run = 0;
+    free(g_audout_mem); g_audout_mem = NULL;
+    audoutStopAudioOut();
+    audoutExit();
+    return;
+  }
+  g_audout_thr_started = 1;
+  g_dev = 1;
+  debugPrintf("[fmod] native audout device: %d Hz / %u frames x%d bufs, 2 ch (prio 0x28)\n",
+              g_dev_rate, (unsigned)NX_AUDOUT_FRAMES, NX_AUDOUT_NBUFS);
 }
 
 int opensles_movie_begin(int requested_rate) {
@@ -1407,7 +1460,16 @@ uint32_t slCreateEngine(void **pEngine, uint32_t numOptions, const void *pEngine
 void opensles_shutdown(void) {
   opensles_movie_end();
   if (g_dev) {
-    SDL_CloseAudioDevice(g_dev);
+    g_audout_run = 0;
+    if (g_audout_thr_started) {
+      threadWaitForExit(&g_audout_thr);
+      threadClose(&g_audout_thr);
+      g_audout_thr_started = 0;
+    }
+    audoutStopAudioOut();
+    audoutExit();
+    free(g_audout_mem);
+    g_audout_mem = NULL;
     g_dev = 0;
   }
   free(g_movie_pcm);

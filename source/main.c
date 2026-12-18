@@ -2360,7 +2360,7 @@ int main(int argc, char *argv[]) {
   else                                                         { screen_width = 1280; screen_height = 720; }
 
   SDL_SetMainReady();
-  if (SDL_Init(SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) < 0)
+  if (SDL_Init(SDL_INIT_GAMECONTROLLER) < 0)
     debugPrintf("SDL_Init failed: %s\n", SDL_GetError());
 
 #if PHI_ASSET_PACK

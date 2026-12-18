@@ -126,9 +126,9 @@ static uint32_t w_streamcreate(uint32_t freq, uint32_t chans, uint32_t flags, ui
 static int   w_channelplay(uint32_t h, int restart) {
   int r = B.channelplay ? B.channelplay(h, restart) : 0;
   /* Suppress per-note hitsound (0xc0000000+) log spam during gameplay so SD flushes never hitch frames. */
-  static int sfx_n = 0, str_n = 0;
+  static int sfx_n = 0;
   int is_sfx = ((h & 0xf0000000u) == 0xc0000000u);
-  if (!r || (is_sfx ? (sfx_n++ < 4) : (str_n++ < 24))) {
+  if (!r || (is_sfx ? (sfx_n++ < 4) : 1)) {
     debugPrintf("[bass] BASS_ChannelPlay(0x%x,%d) -> %d%s\n", h, restart, r, r ? "" : "  *** FAILED ***");
     if (!r) {
       ensure_errorgetcode();
@@ -157,9 +157,9 @@ static int   w_channelsetattribute(uint32_t h, uint32_t attrib, float v) {
     return 1;
   }
   int r = B.channelsetattribute ? B.channelsetattribute(h, attrib, v) : 0;
-  static int sfx_n = 0, str_n = 0;
+  static int sfx_n = 0;
   int is_sfx = ((h & 0xf0000000u) == 0xc0000000u);
-  if (!r || (is_sfx ? (sfx_n++ < 4) : (str_n++ < 24))) {
+  if (!r || (is_sfx ? (sfx_n++ < 4) : 1)) {
     debugPrintf("[bass] BASS_ChannelSetAttribute(0x%x,attrib=%u,%.3f) -> %d%s\n",
                 h, attrib, (double)v, r, r ? "" : "  *** FAILED ***");
     if (!r) {
@@ -188,13 +188,9 @@ static int   w_channelslideattribute(uint32_t h, uint32_t attrib, float v, uint3
 }
 static uint64_t w_channelgetposition(uint32_t h, uint32_t mode) {
   uint64_t r = B.channelgetposition ? B.channelgetposition(h, mode) : 0;
-  static int n = 0, logged = 0;
+  static int n = 0;
   int i = n++;
-  /* Phase 5: log the first 6 calls, then 1 sample every 60 calls (max 20 lines)
-   * so the next Switch log can show the position of 0x80000001 advancing
-   * during gameplay without spamming the log. */
-  if ((i < 6 || (i % 60) == 0) && logged < 20) {
-    logged++;
+  if (i < 6 || (i % 120) == 0) {
     debugPrintf("[bass] BASS_ChannelGetPosition(0x%x,mode=%u) -> %llu\n",
                 h, mode, (unsigned long long)r);
   }
