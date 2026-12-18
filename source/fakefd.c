@@ -98,6 +98,17 @@ long fakefd_read(int fd, void *buf, unsigned long n) {
   return (long)got;            /* 0 == EOF (writers gone, buffer drained) */
 }
 
+int fakefd_readable(int fd) {
+  const int slot = fd - FAKE_FD_BASE;
+  if (slot < 0 || slot >= MAX_FAKE_FDS) return 0;
+  fakefd_once();
+  mutexLock(&g_lock);
+  Pipe *p = g_fds[slot].pipe;
+  int rdy = (g_fds[slot].kind == FD_PIPE_R && p && p->len > 0) ? 1 : 0;
+  mutexUnlock(&g_lock);
+  return rdy;
+}
+
 int fakefd_close(int fd) {
   const int slot = fd - FAKE_FD_BASE;
   if (slot < 0 || slot >= MAX_FAKE_FDS) return -1;

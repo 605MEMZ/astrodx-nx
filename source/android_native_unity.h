@@ -37,6 +37,7 @@ void     ALooper_wake(ALooper *);
 int      ALooper_pollOnce(int, int *, int *, void **);
 int      ALooper_addFd(ALooper *, int, int, int, void *, void *);
 int      ALooper_removeFd(ALooper *, int);
+void     nx_looper_pump_fds(ALooper *l);
 
 void    *AChoreographer_getInstance(void);
 void     AChoreographer_postFrameCallback(void *choreo, void (*cb)(long, void *), void *data);

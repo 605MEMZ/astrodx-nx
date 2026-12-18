@@ -141,7 +141,26 @@ static struct ALooper g_loopers[MAX_LOOPERS];
 static Mutex g_loopers_lock;
 static int   g_loopers_init = 0;
 
-static void loopers_once(void){ if(!g_loopers_init){ mutexInit(&g_loopers_lock); g_loopers_init=1; } }
+#define MAX_LOOPER_FDS 16
+typedef struct {
+  ALooper *looper;
+  int      fd;
+  int    (*cb)(int, int, void *);
+  void    *data;
+  int      used;
+} NxLooperFd;
+static NxLooperFd g_looper_fds[MAX_LOOPER_FDS];
+static Mutex      g_looper_fds_lock;
+
+extern int fakefd_readable(int fd);
+
+static void loopers_once(void){
+  if(!g_loopers_init){
+    mutexInit(&g_loopers_lock);
+    mutexInit(&g_looper_fds_lock);
+    g_loopers_init=1;
+  }
+}
 
 static struct ALooper *looper_for(u32 tid, int create){
   loopers_once();
@@ -182,10 +201,63 @@ int ALooper_pollOnce(int timeoutMillis, int *outFd, int *outEvents, void **outDa
   mutexUnlock(&L->m);
   return was ? ALOOPER_POLL_WAKE : ALOOPER_POLL_TIMEOUT;
 }
-/* Unity rarely uses these two, but provide them for completeness. */
+/* Unity 6.3 UIThreadLooperManager uses pipe() + ALooper_addFd() on the UI
+ * thread looper to dispatch callbacks. Record them and pump readable fakefd
+ * pipes from the main/UI thread. */
 int ALooper_addFd(ALooper *l,int fd,int ident,int events,void *cb,void *data){
-  (void)l;(void)fd;(void)ident;(void)events;(void)cb;(void)data; return 1; }
-int ALooper_removeFd(ALooper *l,int fd){ (void)l;(void)fd; return 1; }
+  (void)ident;(void)events;
+  loopers_once();
+  mutexLock(&g_looper_fds_lock);
+  for (int i = 0; i < MAX_LOOPER_FDS; i++) {
+    if (g_looper_fds[i].used && g_looper_fds[i].looper == l && g_looper_fds[i].fd == fd) {
+      g_looper_fds[i].cb = (int (*)(int, int, void *))cb;
+      g_looper_fds[i].data = data;
+      mutexUnlock(&g_looper_fds_lock);
+      return 1;
+    }
+  }
+  for (int i = 0; i < MAX_LOOPER_FDS; i++) {
+    if (!g_looper_fds[i].used) {
+      g_looper_fds[i].looper = l;
+      g_looper_fds[i].fd = fd;
+      g_looper_fds[i].cb = (int (*)(int, int, void *))cb;
+      g_looper_fds[i].data = data;
+      g_looper_fds[i].used = 1;
+      mutexUnlock(&g_looper_fds_lock);
+      return 1;
+    }
+  }
+  mutexUnlock(&g_looper_fds_lock);
+  return 1;
+}
+int ALooper_removeFd(ALooper *l,int fd){
+  loopers_once();
+  mutexLock(&g_looper_fds_lock);
+  for (int i = 0; i < MAX_LOOPER_FDS; i++) {
+    if (g_looper_fds[i].used && g_looper_fds[i].looper == l && g_looper_fds[i].fd == fd) {
+      g_looper_fds[i].used = 0;
+    }
+  }
+  mutexUnlock(&g_looper_fds_lock);
+  return 1;
+}
+void nx_looper_pump_fds(ALooper *l) {
+  if (!l || !g_loopers_init) return;
+  NxLooperFd ready[MAX_LOOPER_FDS];
+  int n = 0;
+  mutexLock(&g_looper_fds_lock);
+  for (int i = 0; i < MAX_LOOPER_FDS; i++) {
+    if (g_looper_fds[i].used && g_looper_fds[i].looper == l &&
+        g_looper_fds[i].cb && fakefd_readable(g_looper_fds[i].fd)) {
+      ready[n++] = g_looper_fds[i];
+    }
+  }
+  mutexUnlock(&g_looper_fds_lock);
+  for (int i = 0; i < n; i++) {
+    int keep = ready[i].cb(ready[i].fd, 1 /* ALOOPER_EVENT_INPUT */, ready[i].data);
+    if (keep == 0) ALooper_removeFd(l, ready[i].fd);
+  }
+}
 
 /* ==========================================================================
  * NDK AChoreographer (Unity 6.3 Swappy / frame pacing looper)

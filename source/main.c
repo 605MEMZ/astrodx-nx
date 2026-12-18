@@ -1353,6 +1353,8 @@ static void nx_boot_il2cpp_hacks(void) {
  * and libnx aborted with svcBreak. 8 MB is what the engine expects on a
  * real Android thread. */
 #define NX_ENGINE_STACK_BYTES (8u * 1024 * 1024)
+static volatile int g_engine_done = 0;
+
 static void nx_engine_thread(void *arg)
 {
   (void)arg;
@@ -1552,6 +1554,7 @@ static void nx_engine_thread(void *arg)
    * minus the destructors that fault over the mapped Android .so images.
    * See nx_exit.c. */
   consoleExit(NULL);
+  __atomic_store_n(&g_engine_done, 1, __ATOMIC_RELEASE);
   nx_exit_clean(0);
 }
 
@@ -2642,6 +2645,8 @@ int main(int argc, char *argv[]) {
    * ScopedJNI/LocalScope inside initJni get a NULL JNIEnv and crash. It also
    * AttachCurrentThread()s and RegisterNatives() for each subsystem (our fake
    * env handles FindClass/RegisterNatives as safe no-ops). */
+  ALooper *ui_looper = ALooper_prepare(0);
+  debugPrintf("[boot] UI thread ALooper prepared=%p\n", (void *)ui_looper);
   {
     typedef int (*fn_jnionload)(void *vm, void *reserved);
     fn_jnionload Unity_JNI_OnLoad = (fn_jnionload)UNITY_RESOLVE(unity_mod, OFF_JNI_OnLoad);
@@ -2830,6 +2835,10 @@ int main(int argc, char *argv[]) {
       debugPrintf("[boot] engine thread started (stack %u MB)\n",
                   (unsigned)(NX_ENGINE_STACK_BYTES >> 20));
       threadStart(&et);
+      while (!__atomic_load_n(&g_engine_done, __ATOMIC_ACQUIRE)) {
+        nx_looper_pump_fds(ui_looper);
+        svcSleepThread(4000000ULL);
+      }
       threadWaitForExit(&et);
       threadClose(&et);
     } else {
