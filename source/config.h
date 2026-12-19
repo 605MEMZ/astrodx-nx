@@ -140,7 +140,7 @@
 /* Bump when shipping. Printed at compile time (#pragma message in main.c)
  * and at boot, so a stale source tree is obvious from either the build
  * output or debug.log. */
-#define PHI_SRC_REV   "astrodx-u6-release-r3"
+#define PHI_SRC_REV   "astrodx-u6-gamepad-p1"
 
 /* ---- Android package name -- VERIFY THIS AGAINST YOUR APK -----------------
  * Returned by our fake getPackageName(). Unity surfaces it as
@@ -236,7 +236,7 @@
  * There is no touchscreen when docked and no cursor any more, so menus cannot
  * be operated docked. Handheld is the only playable mode. Set this back to 1
  * to restore the cursors. */
-#define PHI_VIRTUAL_CURSOR 0
+#define PHI_VIRTUAL_CURSOR 1
 
 /* ---- locale override ------------------------------------------------------
  * Report en/US to the game when the Switch system language is Simplified or

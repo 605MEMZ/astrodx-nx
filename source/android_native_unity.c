@@ -692,14 +692,16 @@ void android_native_feed_hid(inject_fn inject, void *env, void *thiz){
 
   if (move_pending) emit(inject, env, thiz, AMOTION_ACTION_MOVE);
 
-  /* ---- B -> Android Back, edge-triggered ---- */
+  /* ---- B -> Android Back, edge-triggered (suppressed while Pad+ HUD owns B) ---- */
   padUpdate(&g_pad);
-  const u64 bdown = padGetButtonsDown(&g_pad);
-  const u64 bup   = padGetButtonsUp(&g_pad);
-  if (bdown & HidNpadButton_B)
-    inject(env, thiz, unity_keyevent(AKEY_ACTION_DOWN, AKEYCODE_BACK), 0);
-  if (bup & HidNpadButton_B)
-    inject(env, thiz, unity_keyevent(AKEY_ACTION_UP,   AKEYCODE_BACK), 0);
+  if (!nxdp_consume_back()) {
+    const u64 bdown = padGetButtonsDown(&g_pad);
+    const u64 bup   = padGetButtonsUp(&g_pad);
+    if (bdown & HidNpadButton_B)
+      inject(env, thiz, unity_keyevent(AKEY_ACTION_DOWN, AKEYCODE_BACK), 0);
+    if (bup & HidNpadButton_B)
+      inject(env, thiz, unity_keyevent(AKEY_ACTION_UP,   AKEYCODE_BACK), 0);
+  }
 }
 
 /* ==========================================================================
@@ -721,15 +723,48 @@ void android_native_draw_cursor(void){
    * 2. Viewport. The cursor shader maps render-space pixels straight to NDC, so
    *    it needs the viewport to cover the whole window; the engine may well
    *    have left it set to some intermediate render target. */
-  GLint prev_vao = 0, vp[4];
+  GLint prev_vao = 0, prev_fbo = 0, prev_active = 0, prev_sampler0 = 0;
+  GLint prev_pbo = 0, prev_rowlen = 0, prev_skip_px = 0, prev_skip_row = 0, prev_align = 4;
+  GLint vp[4];
+  GLboolean prev_cm[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+  const GLboolean was_stencil = glIsEnabled(GL_STENCIL_TEST);
   glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+  glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active);
+  glActiveTexture(GL_TEXTURE0);
+  glGetIntegerv(GL_SAMPLER_BINDING, &prev_sampler0);
+  glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &prev_pbo);
+  glGetIntegerv(GL_UNPACK_ROW_LENGTH, &prev_rowlen);
+  glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &prev_skip_px);
+  glGetIntegerv(GL_UNPACK_SKIP_ROWS, &prev_skip_row);
+  glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_align);
   glGetIntegerv(GL_VIEWPORT, vp);
+  glGetBooleanv(GL_COLOR_WRITEMASK, prev_cm);
 
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glBindVertexArray(0);
+  glBindSampler(0, 0);
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+  glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glDisable(GL_STENCIL_TEST);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   glViewport(0, 0, (GLsizei)g_w, (GLsizei)g_h);
 
   nxdp_draw();
 
   glViewport(vp[0], vp[1], vp[2], vp[3]);
+  glColorMask(prev_cm[0], prev_cm[1], prev_cm[2], prev_cm[3]);
+  if (was_stencil) glEnable(GL_STENCIL_TEST);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, prev_rowlen);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, prev_skip_px);
+  glPixelStorei(GL_UNPACK_SKIP_ROWS, prev_skip_row);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, prev_align);
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)prev_pbo);
+  glBindSampler(0, (GLuint)prev_sampler0);
+  glActiveTexture((GLenum)prev_active);
   glBindVertexArray((GLuint)prev_vao);
+  glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
 }
