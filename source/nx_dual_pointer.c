@@ -25,6 +25,7 @@
 
 #include "config.h"
 #include "nx_dual_pointer.h"
+#include "nx_hud_font_zh.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -49,23 +50,26 @@
 
 /* Curated vivid color presets for in-overlay Left/Right Color cycling.
  * Arbitrary #RRGGBB values written in gamepad.cfg are also preserved. */
-typedef struct { const char *name; uint32_t rgb; } ColorPreset;
+typedef struct { const char *name; const char *zh; uint32_t rgb; } ColorPreset;
 static const ColorPreset kPalette[] = {
-  { "BLUE",   0x3373FFu },
-  { "CYAN",   0x00D4FFu },
-  { "MINT",   0x00E676u },
-  { "LIME",   0xAEEA00u },
-  { "YELLOW", 0xFFD600u },
-  { "ORANGE", 0xFF9100u },
-  { "RED",    0xFF4040u },
-  { "PINK",   0xFF4DA6u },
-  { "PURPLE", 0xB366FFu },
-  { "WHITE",  0xFFFFFFu },
+  { "BLUE",   "蓝色", 0x3373FFu },
+  { "CYAN",   "青色", 0x00D4FFu },
+  { "MINT",   "薄荷", 0x00E676u },
+  { "LIME",   "黄绿", 0xAEEA00u },
+  { "YELLOW", "黄色", 0xFFD600u },
+  { "ORANGE", "橙色", 0xFF9100u },
+  { "RED",    "红色", 0xFF4040u },
+  { "PINK",   "粉色", 0xFF4DA6u },
+  { "PURPLE", "紫色", 0xB366FFu },
+  { "WHITE",  "白色", 0xFFFFFFu },
 };
 #define PALETTE_COUNT ((int)(sizeof(kPalette) / sizeof(kPalette[0])))
 
 static const char *kStyleNames[NXDP_STYLE_COUNT] = {
   "DOT", "RING", "CROSS", "DIAMOND"
+};
+static const char *kStyleZh[NXDP_STYLE_COUNT] = {
+  "圆点", "圆环", "十字", "菱形"
 };
 
 enum {
@@ -108,10 +112,10 @@ static float s_sent_x[2], s_sent_y[2];
 static int   s_tap_prev[2] = { 0, 0 };
 static int   s_tap_now[2]  = { 0, 0 };
 
-/* Auto-show / auto-hide state */
-static int   s_dots_active   = 0;
-static float s_dots_alpha    = 0.0f;
-static u64   s_last_pad_tick = 0;
+/* Auto-show / auto-hide state (independent per stick/side!) */
+static int   s_side_active[2] = { 0, 0 };
+static float s_side_alpha[2]  = { 0.0f, 0.0f };
+static u64   s_side_tick[2]   = { 0, 0 };
 
 /* Overlay settings menu state */
 static int   s_menu_open       = 0;
@@ -141,7 +145,7 @@ static int       s_nev = 0;
 /* Thread-safe draw snapshot shared between UnityMain (nxdp_update) and GL thread (nxdp_draw) */
 typedef struct {
   int      visible;
-  float    dots_alpha;
+  float    side_alpha[2];
   float    cx[2], cy[2];
   int      tap[2];
   int      menu_open;
@@ -382,12 +386,12 @@ void nxdp_init(const NxdpConfig *cfg) {
   s_cx[RIGHT] = s_sent_x[RIGHT] = cx0;
   s_cy[RIGHT] = s_sent_y[RIGHT] = cy0;
 
-  s_dots_active   = 0;
-  s_dots_alpha    = 0.0f;
+  s_side_active[LEFT] = s_side_active[RIGHT] = 0;
+  s_side_alpha[LEFT]  = s_side_alpha[RIGHT]  = 0.0f;
+  s_side_tick[LEFT]   = s_side_tick[RIGHT]   = armGetSystemTick();
   s_menu_open     = 0;
   s_menu_sel      = 0;
   s_block_back_held = 0;
-  s_last_pad_tick = armGetSystemTick();
 
   mutexLock(&s_snap_lock);
   memset(&s_snap, 0, sizeof s_snap);
@@ -616,63 +620,86 @@ void nxdp_update(void) {
     s_menu_open = !s_menu_open;
     if (s_menu_open) {
       release_virtual_fingers();
-      s_dots_active   = 1;
-      s_dots_alpha    = 1.0f;
-      s_last_pad_tick = now;
+      for (int c = 0; c < 2; c++) {
+        s_side_active[c] = 1;
+        s_side_alpha[c]  = 1.0f;
+        s_side_tick[c]   = now;
+      }
     } else {
       nxdp_save_settings();
-      s_last_pad_tick = now;
+      /* Hide resting sticks cleanly upon exiting settings overlay */
+      for (int c = 0; c < 2; c++) {
+        s_side_active[c] = 0;
+        s_side_alpha[c]  = 0.0f;
+        s_side_tick[c]   = now;
+      }
     }
   } else if (s_menu_open && (pressed & HidNpadButton_B)) {
     s_menu_open       = 0;
     s_block_back_held = 1;
     nxdp_save_settings();
-    s_last_pad_tick   = now;
+    for (int c = 0; c < 2; c++) {
+      s_side_active[c] = 0;
+      s_side_alpha[c]  = 0.0f;
+      s_side_tick[c]   = now;
+    }
   }
 
   /* Map both sticks every frame so preview & gameplay positions stay zero-latency */
-  const int def_l = map_stick_to_ring(LEFT,  0);
-  const int def_r = map_stick_to_ring(RIGHT, 1);
+  const int def[2]  = { map_stick_to_ring(LEFT, 0), map_stick_to_ring(RIGHT, 1) };
+  const int trig[2] = {
+    (held & (HidNpadButton_L | HidNpadButton_ZL)) ? 1 : 0,
+    (held & (HidNpadButton_R | HidNpadButton_ZR)) ? 1 : 0
+  };
 
-  const int trig_l = (held & (HidNpadButton_L | HidNpadButton_ZL)) ? 1 : 0;
-  const int trig_r = (held & (HidNpadButton_R | HidNpadButton_ZR)) ? 1 : 0;
+  float draw_cx[2] = { s_cx[LEFT], s_cx[RIGHT] };
+  float draw_cy[2] = { s_cy[LEFT], s_cy[RIGHT] };
 
   if (s_menu_open) {
     /* Overlay open: edit settings, show live preview + press highlight, no game touches */
     update_menu(held, pressed);
-    s_dots_active = 1;
-    s_dots_alpha  = 1.0f;
-    s_tap_now[LEFT]  = trig_l;
-    s_tap_now[RIGHT] = trig_r;
+    for (int c = 0; c < 2; c++) {
+      s_side_active[c] = 1;
+      s_side_alpha[c]  = 1.0f;
+      s_tap_now[c]     = trig[c];
+    }
+    /* When both sticks rest at center during menu preview, separate slightly so
+     * both Left and Right colors/styles are clearly visible side-by-side. */
+    if (!def[LEFT] && !def[RIGHT]) {
+      const float sep = 26.0f * ((float)s_cfg.screen_h / 720.0f);
+      draw_cx[LEFT]  -= sep;
+      draw_cx[RIGHT] += sep;
+    }
   } else {
-    const int pad_used = def_l || def_r || trig_l || trig_r;
+    /* Independent per-side auto-show / auto-hide and touch emission */
+    for (int c = 0; c < 2; c++) {
+      const int used = def[c] || trig[c];
 
-    /* Real touchscreen hides virtual dots immediately unless stick/trigger is actively used */
-    if (s_touch_seen_frame && !pad_used) {
-      release_virtual_fingers();
-      s_dots_active = 0;
-      s_dots_alpha  = 0.0f;
-    } else if (pad_used) {
-      s_dots_active   = 1;
-      s_dots_alpha    = 1.0f;
-      s_last_pad_tick = now;
-    } else if (s_dots_active && s_idle_hide_sec > 0.05f) {
-      const double idle_s = (double)armTicksToNs(now - s_last_pad_tick) * 1e-9;
-      if (idle_s >= (double)s_idle_hide_sec) {
-        const double over = idle_s - (double)s_idle_hide_sec;
-        if (over >= FADE_OUT_SEC) {
-          s_dots_alpha  = 0.0f;
-          s_dots_active = 0;
-        } else {
-          s_dots_alpha = (float)(1.0 - over / FADE_OUT_SEC);
+      if (s_touch_seen_frame && !used) {
+        if (s_tap_prev[c]) {
+          push(s_id[c], s_cx[c], s_cy[c], NXDP_UP);
+          s_tap_prev[c] = 0;
+        }
+        s_side_active[c] = 0;
+        s_side_alpha[c]  = 0.0f;
+      } else if (used) {
+        s_side_active[c] = 1;
+        s_side_alpha[c]  = 1.0f;
+        s_side_tick[c]   = now;
+      } else if (s_side_active[c] && s_idle_hide_sec > 0.05f) {
+        const double idle_s = (double)armTicksToNs(now - s_side_tick[c]) * 1e-9;
+        if (idle_s >= (double)s_idle_hide_sec) {
+          const double over = idle_s - (double)s_idle_hide_sec;
+          if (over >= FADE_OUT_SEC) {
+            s_side_alpha[c]  = 0.0f;
+            s_side_active[c] = 0;
+          } else {
+            s_side_alpha[c] = (float)(1.0 - over / FADE_OUT_SEC);
+          }
         }
       }
-    }
 
-    /* Emit independent multi-touch events for LEFT (L|ZL) and RIGHT (R|ZR) */
-    const int trigs[2] = { trig_l, trig_r };
-    for (int c = 0; c < 2; c++) {
-      const int tap = trigs[c];
+      const int tap = trig[c];
       s_tap_now[c] = tap;
       if (tap && !s_tap_prev[c]) {
         push(s_id[c], s_cx[c], s_cy[c], NXDP_DOWN);
@@ -692,27 +719,30 @@ void nxdp_update(void) {
   }
 
   /* Publish thread-safe snapshot for GL render thread */
-  const int vis = (s_menu_open || (s_dots_active && s_dots_alpha > 0.01f)) ? 1 : 0;
+  const int vis = (s_menu_open ||
+                   (s_side_active[LEFT]  && s_side_alpha[LEFT]  > 0.01f) ||
+                   (s_side_active[RIGHT] && s_side_alpha[RIGHT] > 0.01f)) ? 1 : 0;
   mutexLock(&s_snap_lock);
-  s_snap.visible       = vis;
-  s_snap.dots_alpha    = s_dots_alpha;
-  s_snap.cx[LEFT]      = s_cx[LEFT];
-  s_snap.cy[LEFT]      = s_cy[LEFT];
-  s_snap.cx[RIGHT]     = s_cx[RIGHT];
-  s_snap.cy[RIGHT]     = s_cy[RIGHT];
-  s_snap.tap[LEFT]     = s_tap_now[LEFT];
-  s_snap.tap[RIGHT]    = s_tap_now[RIGHT];
-  s_snap.menu_open     = s_menu_open;
-  s_snap.menu_sel      = s_menu_sel;
-  s_snap.style         = s_style;
-  s_snap.dot_size      = s_dot_size;
-  s_snap.dot_alpha     = s_dot_alpha;
-  s_snap.left_rgb      = s_left_rgb;
-  s_snap.right_rgb     = s_right_rgb;
-  s_snap.ring_radius   = s_ring_radius;
-  s_snap.ring_y_off    = s_ring_y_off;
-  s_snap.deadzone      = s_deadzone;
-  s_snap.idle_hide_sec = s_idle_hide_sec;
+  s_snap.visible           = vis;
+  s_snap.side_alpha[LEFT]  = s_side_alpha[LEFT];
+  s_snap.side_alpha[RIGHT] = s_side_alpha[RIGHT];
+  s_snap.cx[LEFT]          = draw_cx[LEFT];
+  s_snap.cy[LEFT]          = draw_cy[LEFT];
+  s_snap.cx[RIGHT]         = draw_cx[RIGHT];
+  s_snap.cy[RIGHT]         = draw_cy[RIGHT];
+  s_snap.tap[LEFT]         = s_tap_now[LEFT];
+  s_snap.tap[RIGHT]        = s_tap_now[RIGHT];
+  s_snap.menu_open         = s_menu_open;
+  s_snap.menu_sel          = s_menu_sel;
+  s_snap.style             = s_style;
+  s_snap.dot_size          = s_dot_size;
+  s_snap.dot_alpha         = s_dot_alpha;
+  s_snap.left_rgb          = s_left_rgb;
+  s_snap.right_rgb         = s_right_rgb;
+  s_snap.ring_radius       = s_ring_radius;
+  s_snap.ring_y_off        = s_ring_y_off;
+  s_snap.deadzone          = s_deadzone;
+  s_snap.idle_hide_sec     = s_idle_hide_sec;
   __atomic_store_n(&s_snap_visible, vis, __ATOMIC_RELEASE);
   mutexUnlock(&s_snap_lock);
 #endif /* PHI_VIRTUAL_CURSOR */
@@ -754,76 +784,48 @@ int nxdp_tapping_fingers(NxdpFinger *out, int max) {
 }
 
 /* ==========================================================================
- * Compact 5x7 ASCII bitmap font for the native GLES quick-settings overlay.
- * Covers printable ASCII 32..95 (space through '_'; lowercase maps to upper).
- * Each glyph is 5 columns (LSB = top row, 7 rows).
+ * Embedded anti-aliased Chinese + ASCII font atlas (source/nx_hud_font_zh.h)
  * ========================================================================== */
-static const uint8_t kFont5x7[64][5] = {
-  /* 32 ' ' */ { 0x00,0x00,0x00,0x00,0x00 },
-  /* 33 '!' */ { 0x00,0x00,0x5F,0x00,0x00 },
-  /* 34 '"' */ { 0x00,0x07,0x00,0x07,0x00 },
-  /* 35 '#' */ { 0x14,0x7F,0x14,0x7F,0x14 },
-  /* 36 '$' */ { 0x24,0x2A,0x7F,0x2A,0x12 },
-  /* 37 '%' */ { 0x23,0x13,0x08,0x64,0x62 },
-  /* 38 '&' */ { 0x36,0x49,0x55,0x22,0x50 },
-  /* 39 ''' */ { 0x00,0x05,0x03,0x00,0x00 },
-  /* 40 '(' */ { 0x00,0x1C,0x22,0x41,0x00 },
-  /* 41 ')' */ { 0x00,0x41,0x22,0x1C,0x00 },
-  /* 42 '*' */ { 0x14,0x08,0x3E,0x08,0x14 },
-  /* 43 '+' */ { 0x08,0x08,0x3E,0x08,0x08 },
-  /* 44 ',' */ { 0x00,0x50,0x30,0x00,0x00 },
-  /* 45 '-' */ { 0x08,0x08,0x08,0x08,0x08 },
-  /* 46 '.' */ { 0x00,0x60,0x60,0x00,0x00 },
-  /* 47 '/' */ { 0x20,0x10,0x08,0x04,0x02 },
-  /* 48 '0' */ { 0x3E,0x51,0x49,0x45,0x3E },
-  /* 49 '1' */ { 0x00,0x42,0x7F,0x40,0x00 },
-  /* 50 '2' */ { 0x42,0x61,0x51,0x49,0x46 },
-  /* 51 '3' */ { 0x21,0x41,0x45,0x4B,0x31 },
-  /* 52 '4' */ { 0x18,0x14,0x12,0x7F,0x10 },
-  /* 53 '5' */ { 0x27,0x45,0x45,0x45,0x39 },
-  /* 54 '6' */ { 0x3C,0x4A,0x49,0x49,0x30 },
-  /* 55 '7' */ { 0x01,0x71,0x09,0x05,0x03 },
-  /* 56 '8' */ { 0x36,0x49,0x49,0x49,0x36 },
-  /* 57 '9' */ { 0x06,0x49,0x49,0x29,0x1E },
-  /* 58 ':' */ { 0x00,0x36,0x36,0x00,0x00 },
-  /* 59 ';' */ { 0x00,0x56,0x36,0x00,0x00 },
-  /* 60 '<' */ { 0x08,0x14,0x22,0x41,0x00 },
-  /* 61 '=' */ { 0x14,0x14,0x14,0x14,0x14 },
-  /* 62 '>' */ { 0x00,0x41,0x22,0x14,0x08 },
-  /* 63 '?' */ { 0x02,0x01,0x51,0x09,0x06 },
-  /* 64 '@' */ { 0x32,0x49,0x79,0x41,0x3E },
-  /* 65 'A' */ { 0x7E,0x11,0x11,0x11,0x7E },
-  /* 66 'B' */ { 0x7F,0x49,0x49,0x49,0x36 },
-  /* 67 'C' */ { 0x3E,0x41,0x41,0x41,0x22 },
-  /* 68 'D' */ { 0x7F,0x41,0x41,0x22,0x1C },
-  /* 69 'E' */ { 0x7F,0x49,0x49,0x49,0x41 },
-  /* 70 'F' */ { 0x7F,0x09,0x09,0x09,0x01 },
-  /* 71 'G' */ { 0x3E,0x41,0x49,0x49,0x7A },
-  /* 72 'H' */ { 0x7F,0x08,0x08,0x08,0x7F },
-  /* 73 'I' */ { 0x00,0x41,0x7F,0x41,0x00 },
-  /* 74 'J' */ { 0x20,0x40,0x41,0x3F,0x01 },
-  /* 75 'K' */ { 0x7F,0x08,0x14,0x22,0x41 },
-  /* 76 'L' */ { 0x7F,0x40,0x40,0x40,0x40 },
-  /* 77 'M' */ { 0x7F,0x02,0x0C,0x02,0x7F },
-  /* 78 'N' */ { 0x7F,0x04,0x08,0x10,0x7F },
-  /* 79 'O' */ { 0x3E,0x41,0x41,0x41,0x3E },
-  /* 80 'P' */ { 0x7F,0x09,0x09,0x09,0x06 },
-  /* 81 'Q' */ { 0x3E,0x41,0x51,0x21,0x5E },
-  /* 82 'R' */ { 0x7F,0x09,0x19,0x29,0x46 },
-  /* 83 'S' */ { 0x46,0x49,0x49,0x49,0x31 },
-  /* 84 'T' */ { 0x01,0x01,0x7F,0x01,0x01 },
-  /* 85 'U' */ { 0x3F,0x40,0x40,0x40,0x3F },
-  /* 86 'V' */ { 0x1F,0x20,0x40,0x20,0x1F },
-  /* 87 'W' */ { 0x3F,0x40,0x38,0x40,0x3F },
-  /* 88 'X' */ { 0x63,0x14,0x08,0x14,0x63 },
-  /* 89 'Y' */ { 0x07,0x08,0x70,0x08,0x07 },
-  /* 90 'Z' */ { 0x61,0x51,0x49,0x45,0x43 },
-  /* 91 '[' */ { 0x00,0x7F,0x41,0x41,0x00 },
-  /* 92 '\' */ { 0x02,0x04,0x08,0x10,0x20 },
-  /* 93 ']' */ { 0x00,0x41,0x41,0x7F,0x00 },
-  /* 94 '^' */ { 0x04,0x02,0x01,0x02,0x04 },
-  /* 95 '_' */ { 0x40,0x40,0x40,0x40,0x40 },
-};
+static uint32_t utf8_next(const char **pp) {
+  const unsigned char *s = (const unsigned char *)(*pp);
+  if (!s || !*s) return 0;
+  unsigned char c = *s++;
+  if (c < 0x80) { *pp = (const char *)s; return c; }
+  if ((c & 0xE0) == 0xC0 && s[0]) {
+    uint32_t cp = ((uint32_t)(c & 0x1F) << 6) | (uint32_t)(s[0] & 0x3F);
+    *pp = (const char *)(s + 1);
+    return cp;
+  }
+  if ((c & 0xF0) == 0xE0 && s[0] && s[1]) {
+    uint32_t cp = ((uint32_t)(c & 0x0F) << 12) |
+                  ((uint32_t)(s[0] & 0x3F) << 6) |
+                  (uint32_t)(s[1] & 0x3F);
+    *pp = (const char *)(s + 2);
+    return cp;
+  }
+  if ((c & 0xF8) == 0xF0 && s[0] && s[1] && s[2]) {
+    uint32_t cp = ((uint32_t)(c & 0x07) << 18) |
+                  ((uint32_t)(s[0] & 0x3F) << 12) |
+                  ((uint32_t)(s[1] & 0x3F) << 6) |
+                  (uint32_t)(s[2] & 0x3F);
+    *pp = (const char *)(s + 3);
+    return cp;
+  }
+  *pp = (const char *)s;
+  return '?';
+}
+
+static const HudGlyph *find_hud_glyph(uint32_t cp) {
+  int lo = 0, hi = HUD_FONT_COUNT - 1;
+  while (lo <= hi) {
+    int mid = (lo + hi) >> 1;
+    uint32_t m = kHudGlyphs[mid].cp;
+    if (m == cp) return &kHudGlyphs[mid];
+    if (m < cp) lo = mid + 1;
+    else        hi = mid - 1;
+  }
+  return &kHudGlyphs[0]; /* space fallback */
+}
 
 /* ==========================================================================
  * GLES2 overlay renderer (dots + calibration ring + quick-settings HUD)
@@ -845,31 +847,22 @@ static GLuint mkshader(GLenum t, const char *src) {
 
 static void init_font_atlas(void) {
   if (s_font_tex) return;
-  /* 64 glyphs laid out in 8x8 cells of 8x8 pixels => 64x64 RGBA texture */
-  const int W = 64, H = 64;
-  uint8_t *rgba = (uint8_t *)calloc((size_t)(W * H * 4), 1);
+  const int W = HUD_FONT_ATLAS_W, H = HUD_FONT_ATLAS_H;
+  const size_t npix = (size_t)W * (size_t)H;
+  uint8_t *rgba = (uint8_t *)malloc(npix * 4);
   if (!rgba) return;
-  for (int g = 0; g < 64; g++) {
-    int gx = (g % 8) * 8;
-    int gy = (g / 8) * 8;
-    for (int col = 0; col < 5; col++) {
-      uint8_t bits = kFont5x7[g][col];
-      for (int row = 0; row < 7; row++) {
-        if (bits & (1u << row)) {
-          int px = gx + col + 1;
-          int py = gy + row;
-          uint8_t *p = rgba + ((py * W + px) * 4);
-          p[0] = 255; p[1] = 255; p[2] = 255; p[3] = 255;
-        }
-      }
-    }
+  for (size_t i = 0; i < npix; i++) {
+    rgba[i * 4 + 0] = 255;
+    rgba[i * 4 + 1] = 255;
+    rgba[i * 4 + 2] = 255;
+    rgba[i * 4 + 3] = kHudFontAlpha[i];
   }
   GLint prev_tex = 0;
   glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
   glGenTextures(1, &s_font_tex);
   glBindTexture(GL_TEXTURE_2D, s_font_tex);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
@@ -1017,9 +1010,8 @@ static void draw_diamond(float cx, float cy, float radius,
 static void draw_text(float x, float y, float scale, const char *str,
                       float r, float g, float b, float a) {
   if (!s_font_tex || !str || !*str) return;
-  const float adv = 6.0f * scale;
-  const float gw  = 8.0f * scale;
-  const float gh  = 8.0f * scale;
+  const float inv_w = 1.0f / (float)HUD_FONT_ATLAS_W;
+  const float inv_h = 1.0f / (float)HUD_FONT_ATLAS_H;
 
   glUniform1i(s_u_tex, 0);
   glUniform1f(s_u_use_tex, 1.0f);
@@ -1027,36 +1019,38 @@ static void draw_text(float x, float y, float scale, const char *str,
   glEnableVertexAttribArray(1);
 
   float cur_x = x;
-  for (const char *p = str; *p; p++) {
-    unsigned char ch = (unsigned char)*p;
-    if (ch >= 'a' && ch <= 'z') ch = (unsigned char)(ch - 'a' + 'A');
-    if (ch < 32 || ch > 95) ch = ' ';
-    int gi = (int)(ch - 32);
-    float u0 = (float)(gi % 8) / 8.0f;
-    float v0 = (float)(gi / 8) / 8.0f;
-    float u1 = u0 + 1.0f / 8.0f;
-    float v1 = v0 + 1.0f / 8.0f;
-
-    const GLfloat pos[8] = {
-      cur_x, y,   cur_x + gw, y,   cur_x, y + gh,   cur_x + gw, y + gh
-    };
-    const GLfloat uv[8] = {
-      u0, v0,   u1, v0,   u0, v1,   u1, v1
-    };
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, pos);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, uv);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    cur_x += adv;
+  const char *p = str;
+  while (*p) {
+    uint32_t cp = utf8_next(&p);
+    const HudGlyph *gl = find_hud_glyph(cp);
+    if (cp != ' ') {
+      const float gw = (float)gl->w * scale;
+      const float gh = (float)gl->h * scale;
+      const float u0 = (float)gl->x * inv_w;
+      const float v0 = (float)gl->y * inv_h;
+      const float u1 = (float)(gl->x + gl->w) * inv_w;
+      const float v1 = (float)(gl->y + gl->h) * inv_h;
+      const GLfloat pos[8] = {
+        cur_x, y,   cur_x + gw, y,   cur_x, y + gh,   cur_x + gw, y + gh
+      };
+      const GLfloat uv[8] = {
+        u0, v0,   u1, v0,   u0, v1,   u1, v1
+      };
+      glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, pos);
+      glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, uv);
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+    cur_x += (float)gl->adv * scale;
   }
 }
 
-static void draw_pointer(const DrawSnap *sn, float cx, float cy,
+static void draw_pointer(const DrawSnap *sn, float cx, float cy, float fade_alpha,
                          uint32_t rgb_hex, int pressed, float ui_sc) {
   const float r = (float)((rgb_hex >> 16) & 0xFFu) / 255.0f;
   const float g = (float)((rgb_hex >>  8) & 0xFFu) / 255.0f;
   const float b = (float)((rgb_hex      ) & 0xFFu) / 255.0f;
 
-  float alpha = sn->dot_alpha * sn->dots_alpha;
+  float alpha = sn->dot_alpha * fade_alpha;
   if (pressed) {
     alpha = alpha + 0.30f;
     if (alpha > 1.0f) alpha = 1.0f;
@@ -1108,25 +1102,25 @@ static void draw_pointer(const DrawSnap *sn, float cx, float cy,
 static void draw_menu_hud(const DrawSnap *sn, float ui_sc) {
   const float x0   = 20.0f * ui_sc;
   const float y0   = 20.0f * ui_sc;
-  const float pw   = 356.0f * ui_sc;
-  const float rowh = 26.0f * ui_sc;
-  const float hdrh = 34.0f * ui_sc;
-  const float ftrh = 24.0f * ui_sc;
+  const float pw   = 338.0f * ui_sc;
+  const float rowh = 28.0f * ui_sc;
+  const float hdrh = 36.0f * ui_sc;
+  const float ftrh = 26.0f * ui_sc;
   const float ph   = hdrh + rowh * MENU_ITEM_COUNT + ftrh + 10.0f * ui_sc;
-  const float ts   = 1.65f * ui_sc;
+  const float ts   = 1.12f * ui_sc;
 
   /* Panel background + border */
   draw_rect(x0 - 2.0f * ui_sc, y0 - 2.0f * ui_sc, pw + 4.0f * ui_sc, ph + 4.0f * ui_sc,
-            0.25f, 0.65f, 1.0f, 0.70f);
-  draw_rect(x0, y0, pw, ph, 0.06f, 0.08f, 0.13f, 0.88f);
-  draw_rect(x0, y0, pw, hdrh, 0.10f, 0.16f, 0.28f, 0.94f);
+            0.25f, 0.65f, 1.0f, 0.72f);
+  draw_rect(x0, y0, pw, ph, 0.06f, 0.08f, 0.13f, 0.89f);
+  draw_rect(x0, y0, pw, hdrh, 0.10f, 0.16f, 0.28f, 0.95f);
 
-  draw_text(x0 + 12.0f * ui_sc, y0 + 10.0f * ui_sc, ts, "ASTRODX PAD+ SETTINGS",
-            0.90f, 0.96f, 1.0f, 1.0f);
+  draw_text(x0 + 14.0f * ui_sc, y0 + 8.0f * ui_sc, 1.20f * ui_sc, "AstroDX 手柄增强设置",
+            0.92f, 0.97f, 1.0f, 1.0f);
 
   static const char *kLabels[MENU_ITEM_COUNT] = {
-    "STYLE", "DOT SIZE", "DOT ALPHA", "LEFT COLOR", "RIGHT COLOR",
-    "RING RADIUS", "RING Y-OFF", "DEADZONE", "IDLE HIDE", "RESET DEFAULTS"
+    "触点样式", "触点大小", "不透明度", "左点颜色", "右点颜色",
+    "判定环半径", "圆心纵偏", "摇杆死区", "自动隐藏", "恢复默认"
   };
 
   for (int i = 0; i < MENU_ITEM_COUNT; i++) {
@@ -1134,22 +1128,22 @@ static void draw_menu_hud(const DrawSnap *sn, float ui_sc) {
     int sel = (i == sn->menu_sel);
     if (sel) {
       draw_rect(x0 + 6.0f * ui_sc, ry, pw - 12.0f * ui_sc, rowh - 2.0f * ui_sc,
-                0.22f, 0.50f, 0.95f, 0.42f);
+                0.22f, 0.50f, 0.95f, 0.44f);
     }
 
-    float tr = sel ? 1.0f : 0.82f;
-    float tg = sel ? 1.0f : 0.86f;
-    float tb = sel ? 1.0f : 0.92f;
-    draw_text(x0 + 14.0f * ui_sc, ry + 6.0f * ui_sc, ts, kLabels[i], tr, tg, tb, 1.0f);
+    float tr = sel ? 1.0f : 0.84f;
+    float tg = sel ? 1.0f : 0.88f;
+    float tb = sel ? 1.0f : 0.94f;
+    draw_text(x0 + 14.0f * ui_sc, ry + 4.0f * ui_sc, ts, kLabels[i], tr, tg, tb, 1.0f);
 
-    char val[32];
+    char val[48];
     val[0] = '\0';
     int show_swatch = 0;
     uint32_t sw_rgb = 0;
 
     switch (i) {
       case MENU_STYLE:
-        snprintf(val, sizeof val, "< %s >", kStyleNames[sn->style]);
+        snprintf(val, sizeof val, "< %s >", kStyleZh[sn->style]);
         break;
       case MENU_SIZE:
         snprintf(val, sizeof val, "< %.2f >", sn->dot_size);
@@ -1159,14 +1153,14 @@ static void draw_menu_hud(const DrawSnap *sn, float ui_sc) {
         break;
       case MENU_LEFT_COLOR: {
         int pi = find_palette_index(sn->left_rgb);
-        if (pi >= 0) snprintf(val, sizeof val, "< %s >", kPalette[pi].name);
+        if (pi >= 0) snprintf(val, sizeof val, "< %s >", kPalette[pi].zh);
         else         snprintf(val, sizeof val, "#%06X", (unsigned)sn->left_rgb);
         show_swatch = 1; sw_rgb = sn->left_rgb;
         break;
       }
       case MENU_RIGHT_COLOR: {
         int pi = find_palette_index(sn->right_rgb);
-        if (pi >= 0) snprintf(val, sizeof val, "< %s >", kPalette[pi].name);
+        if (pi >= 0) snprintf(val, sizeof val, "< %s >", kPalette[pi].zh);
         else         snprintf(val, sizeof val, "#%06X", (unsigned)sn->right_rgb);
         show_swatch = 1; sw_rgb = sn->right_rgb;
         break;
@@ -1181,29 +1175,29 @@ static void draw_menu_hud(const DrawSnap *sn, float ui_sc) {
         snprintf(val, sizeof val, "< %d%% >", (int)(sn->deadzone * 100.0f + 0.5f));
         break;
       case MENU_IDLE_HIDE:
-        if (sn->idle_hide_sec <= 0.05f) snprintf(val, sizeof val, "< OFF >");
-        else                            snprintf(val, sizeof val, "< %.1fS >", sn->idle_hide_sec);
+        if (sn->idle_hide_sec <= 0.05f) snprintf(val, sizeof val, "< 关闭 >");
+        else                            snprintf(val, sizeof val, "< %.1f秒 >", sn->idle_hide_sec);
         break;
       case MENU_RESET:
-        snprintf(val, sizeof val, "[PRESS A]");
+        snprintf(val, sizeof val, "[按 A 重置]");
         break;
     }
 
-    float vx = x0 + 196.0f * ui_sc;
+    float vx = x0 + 188.0f * ui_sc;
     if (show_swatch) {
       float sr = (float)((sw_rgb >> 16) & 0xFFu) / 255.0f;
       float sg = (float)((sw_rgb >>  8) & 0xFFu) / 255.0f;
       float sb = (float)((sw_rgb      ) & 0xFFu) / 255.0f;
-      draw_rect(vx - 22.0f * ui_sc, ry + 5.0f * ui_sc, 16.0f * ui_sc, 14.0f * ui_sc, 1,1,1, 0.85f);
-      draw_rect(vx - 20.0f * ui_sc, ry + 7.0f * ui_sc, 12.0f * ui_sc, 10.0f * ui_sc, sr,sg,sb, 1.0f);
+      draw_rect(vx - 24.0f * ui_sc, ry + 6.0f * ui_sc, 16.0f * ui_sc, 14.0f * ui_sc, 1,1,1, 0.85f);
+      draw_rect(vx - 22.0f * ui_sc, ry + 8.0f * ui_sc, 12.0f * ui_sc, 10.0f * ui_sc, sr,sg,sb, 1.0f);
     }
-    draw_text(vx, ry + 6.0f * ui_sc, ts, val,
-              sel ? 1.0f : 0.72f, sel ? 0.95f : 0.85f, sel ? 0.55f : 0.95f, 1.0f);
+    draw_text(vx, ry + 4.0f * ui_sc, ts, val,
+              sel ? 1.0f : 0.76f, sel ? 0.96f : 0.87f, sel ? 0.56f : 0.96f, 1.0f);
   }
 
   float fy = y0 + hdrh + 8.0f * ui_sc + (float)MENU_ITEM_COUNT * rowh;
-  draw_text(x0 + 12.0f * ui_sc, fy + 4.0f * ui_sc, 1.35f * ui_sc,
-            "DPAD:EDIT  L/ZL+R/ZR:TEST  -/B:SAVE+CLOSE", 0.65f, 0.75f, 0.88f, 0.95f);
+  draw_text(x0 + 12.0f * ui_sc, fy + 2.0f * ui_sc, 0.92f * ui_sc,
+            "十字键:调节  L/ZL+R/ZR:测试  -/B:保存并关闭", 0.68f, 0.78f, 0.90f, 0.95f);
 }
 
 void nxdp_draw(void) {
@@ -1269,10 +1263,14 @@ void nxdp_draw(void) {
     draw_rect(cx0 - 1.0f * ui_sc, cy0 - 8.0f * ui_sc, 2.0f * ui_sc, 16.0f * ui_sc, 1,1,1, 0.45f);
   }
 
-  /* Draw both virtual touch indicators (left then right) */
-  if (sn.dots_alpha > 0.01f) {
-    draw_pointer(&sn, sn.cx[LEFT],  sn.cy[LEFT],  sn.left_rgb,  sn.tap[LEFT],  ui_sc);
-    draw_pointer(&sn, sn.cx[RIGHT], sn.cy[RIGHT], sn.right_rgb, sn.tap[RIGHT], ui_sc);
+  /* Draw each virtual touch indicator independently when active */
+  if (sn.side_alpha[LEFT] > 0.01f) {
+    draw_pointer(&sn, sn.cx[LEFT], sn.cy[LEFT], sn.side_alpha[LEFT],
+                 sn.left_rgb, sn.tap[LEFT], ui_sc);
+  }
+  if (sn.side_alpha[RIGHT] > 0.01f) {
+    draw_pointer(&sn, sn.cx[RIGHT], sn.cy[RIGHT], sn.side_alpha[RIGHT],
+                 sn.right_rgb, sn.tap[RIGHT], ui_sc);
   }
 
   /* Draw quick-settings HUD panel on top */
