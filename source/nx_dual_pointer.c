@@ -831,14 +831,18 @@ void nxdp_update(void) {
     }
   }
 
-  /* Expire dump status / compute toast alpha */
+  /* Expire dump status / compute toast alpha (use fresh tick + underflow guard,
+   * since trigger_snapshot_dump runs after the frame's initial `now` sample!) */
+  const u64 now_post = armGetSystemTick();
   if (s_dump_status != 0) {
-    double dt = (double)armTicksToNs(now - s_dump_tick) * 1e-9;
+    u64 diff = (now_post > s_dump_tick) ? (now_post - s_dump_tick) : 0;
+    double dt = (double)armTicksToNs(diff) * 1e-9;
     if (dt >= 2.5) s_dump_status = 0;
   }
   float toast_alpha = 0.0f;
   if (s_toast_ok != 0) {
-    double dt = (double)armTicksToNs(now - s_toast_tick) * 1e-9;
+    u64 diff = (now_post > s_toast_tick) ? (now_post - s_toast_tick) : 0;
+    double dt = (double)armTicksToNs(diff) * 1e-9;
     if (dt >= TOAST_SHOW_SEC + TOAST_FADE_SEC) {
       s_toast_ok = 0;
     } else if (dt > TOAST_SHOW_SEC) {
@@ -1378,17 +1382,18 @@ static void draw_pointer(const DrawSnap *sn, float cx, float cy, float fade_alph
 static void draw_toast(const DrawSnap *sn, float ui_sc) {
   if (sn->toast_alpha <= 0.01f || sn->toast_ok == 0) return;
   const float a  = sn->toast_alpha;
-  const float x0 = 20.0f * ui_sc;
+  const float pw = 258.0f * ui_sc;
+  const float ph = 34.0f * ui_sc;
+  /* Place top-right so it never overlaps the top-left HUD menu */
+  const float x0 = (float)s_cfg.screen_w - pw - 20.0f * ui_sc;
   const float y0 = 20.0f * ui_sc;
-  const float pw = 250.0f * ui_sc;
-  const float ph = 32.0f * ui_sc;
   const int ok   = (sn->toast_ok > 0);
   draw_rect(x0 - 2.0f * ui_sc, y0 - 2.0f * ui_sc, pw + 4.0f * ui_sc, ph + 4.0f * ui_sc,
-            ok ? 0.20f : 0.95f, ok ? 0.85f : 0.30f, ok ? 0.45f : 0.30f, 0.80f * a);
-  draw_rect(x0, y0, pw, ph, 0.06f, 0.09f, 0.13f, 0.90f * a);
-  draw_text(x0 + 12.0f * ui_sc, y0 + 6.0f * ui_sc, 1.05f * ui_sc,
+            ok ? 0.20f : 0.95f, ok ? 0.88f : 0.30f, ok ? 0.45f : 0.30f, 0.85f * a);
+  draw_rect(x0, y0, pw, ph, 0.06f, 0.09f, 0.13f, 0.92f * a);
+  draw_text(x0 + 12.0f * ui_sc, y0 + 7.0f * ui_sc, 1.08f * ui_sc,
             ok ? "日志已保存: snapshot.log" : "日志保存失败",
-            ok ? 0.60f : 1.0f, ok ? 1.0f : 0.55f, ok ? 0.72f : 0.55f, a);
+            ok ? 0.55f : 1.0f, ok ? 1.0f : 0.55f, ok ? 0.70f : 0.55f, a);
 }
 
 static void draw_menu_hud(const DrawSnap *sn, float ui_sc) {
@@ -1590,10 +1595,11 @@ void nxdp_draw(void) {
                  sn.right_rgb, sn.tap[RIGHT], ui_sc);
   }
 
-  /* Draw quick-settings HUD panel (or floating L3+R3 toast when menu closed) */
+  /* Draw quick-settings HUD panel and/or floating L3+R3 toast */
   if (sn.menu_open) {
     draw_menu_hud(&sn, ui_sc);
-  } else if (sn.toast_alpha > 0.01f) {
+  }
+  if (sn.toast_alpha > 0.01f) {
     draw_toast(&sn, ui_sc);
   }
 

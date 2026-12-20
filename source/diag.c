@@ -20,10 +20,12 @@
 #define DIAG_MAX_THREADS   96
 #define DIAG_POLL_NS       (1000ull * 1000ull * 1000ull)   /* watchdog tick: 1s */
 #if DEBUG_LOG == 2
-#define DIAG_STALL_NS      (8000ull * 1000ull * 1000ull)   /* declare stall: 8s  */
+#define DIAG_BOOT_STALL_NS (25000ull * 1000ull * 1000ull)  /* cold boot grace: 25s */
+#define DIAG_STALL_NS      (8000ull * 1000ull * 1000ull)   /* in-game stall: 8s  */
 #define DIAG_REDUMP_NS     (8000ull * 1000ull * 1000ull)   /* re-dump cadence    */
 #define DIAG_SWAP_STALL_MS 5000ull
 #else
+#define DIAG_BOOT_STALL_NS (6000ull * 1000ull * 1000ull)
 #define DIAG_STALL_NS      (6000ull * 1000ull * 1000ull)   /* declare stall: 6s  */
 #define DIAG_REDUMP_NS     (6000ull * 1000ull * 1000ull)   /* re-dump cadence    */
 #define DIAG_SWAP_STALL_MS 2000ull
@@ -523,7 +525,8 @@ static void watchdog_main(void *unused) {
       }
     }
 #endif
-    if (tick_to_ns(idle) >= DIAG_STALL_NS) {
+    const uint64_t stall_thresh = (g_frame < 0) ? DIAG_BOOT_STALL_NS : DIAG_STALL_NS;
+    if (tick_to_ns(idle) >= stall_thresh) {
       if (last_dump == 0 || tick_to_ns(now - last_dump) >= DIAG_REDUMP_NS) {
         dump_threads(++episode, now);
 #if DEBUG_LOG == 2
