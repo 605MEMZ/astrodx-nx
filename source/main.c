@@ -505,12 +505,93 @@ static void *overcommit_reserve_window(size_t size) {
   return (void *)win;
 }
 
+/* Horizon kernel allocates 4 KB MemType_ThreadLocal pages (8 threads/page) at
+ * RANDOM unmapped addresses inside StackRegion during svcCreateThread, bypassing
+ * userspace virtmemAddReservation(). If a new TLR page lands inside an uncommitted
+ * OC window that Unity already reserved with PROT_NONE, the later mprotect(RW)
+ * fails svcMapMemory with rc=0xd401 (InvalidMemoryState) and faults immediately.
+ *
+ * Fix: BEFORE scanning StackRegion for OC windows, pre-allocate and pin 8 new
+ * KThreadLocalPages using unstarted svcCreateThread handles (1 keeper per 4 KB
+ * page -> 0% CPU, 0 stack RAM; closing the other 7 handles returns 56+ free TLR
+ * slots to Horizon's partially-used list). All future Unity/SDL/FFmpeg threads
+ * reuse these pre-pinned pages and NEVER pollute any OC window! */
+static alignas(16) u8 g_tlr_dummy_stack[0x1000];
+static Handle g_tlr_keepers[12];
+static int    g_tlr_nkeepers = 0;
+static void   tlr_dummy_entry(void *arg) { (void)arg; svcExitThread(); }
+
+static int oc_scan_tlr_pages(u64 sbase, u64 ssize, u64 *out_addrs, int max_out) {
+  int n = 0;
+  u64 a = sbase, end = sbase + ssize;
+  while (a < end) {
+    MemoryInfo mi; u32 pi;
+    if (R_FAILED(svcQueryMemory(&mi, &pi, a))) break;
+    u64 me = mi.addr + mi.size;
+    if (me <= a) break;
+    if (mi.type == MemType_ThreadLocal) {
+      for (u64 p = mi.addr; p < me && n < max_out; p += 0x1000)
+        out_addrs[n++] = p;
+    }
+    a = me;
+  }
+  return n;
+}
+
+static void oc_prewarm_tlr_pages(int want_new_pages) {
+  u64 sbase = 0, ssize = 0;
+  svcGetInfo(&sbase, InfoType_StackRegionAddress, CUR_PROCESS_HANDLE, 0);
+  svcGetInfo(&ssize, InfoType_StackRegionSize,    CUR_PROCESS_HANDLE, 0);
+  if (!sbase || !ssize) return;
+  if (want_new_pages > 10) want_new_pages = 10;
+
+  u64 seen[32], cur[32];
+  int n_seen = oc_scan_tlr_pages(sbase, ssize, seen, 32);
+  int before = n_seen;
+
+  Handle tmp[72];
+  int n_tmp = 0;
+  Result stop_rc = 0;
+  while (g_tlr_nkeepers < want_new_pages && n_tmp < 72) {
+    Handle h = INVALID_HANDLE;
+    Result rc = svcCreateThread(&h, (void *)tlr_dummy_entry, NULL,
+                                (void *)(g_tlr_dummy_stack + sizeof(g_tlr_dummy_stack)),
+                                0x2C, -2);
+    if (R_FAILED(rc)) { stop_rc = rc; break; }
+
+    int n_cur = oc_scan_tlr_pages(sbase, ssize, cur, 32);
+    int found_new = 0;
+    for (int i = 0; i < n_cur; i++) {
+      int known = 0;
+      for (int j = 0; j < n_seen; j++) {
+        if (seen[j] == cur[i]) { known = 1; break; }
+      }
+      if (!known) {
+        if (n_seen < 32) seen[n_seen++] = cur[i];
+        found_new = 1;
+      }
+    }
+    if (found_new && g_tlr_nkeepers < 12) {
+      g_tlr_keepers[g_tlr_nkeepers++] = h;
+    } else {
+      tmp[n_tmp++] = h;
+    }
+  }
+
+  for (int i = 0; i < n_tmp; i++) svcCloseHandle(tmp[i]);
+
+  int after = oc_scan_tlr_pages(sbase, ssize, cur, 32);
+  debugPrintf("[oc] TLR prewarm: before=%d pinned=%d tmp_closed=%d after=%d stop_rc=0x%x (~%d free slots)\n",
+              before, g_tlr_nkeepers, n_tmp, after, (unsigned)stop_rc, g_tlr_nkeepers * 7);
+}
+
 /* virtmemFindStack refuses large windows even when the stack region has room, so
- * scan the region directly via svcQueryMemory for the largest 256MB-aligned
- * unmapped hole (and log the whole map for diagnosis). svcMapMemory only aliases
- * into the stack region, so the OC window must live here. */
-static void  *g_oc_extra_win[3] = { NULL, NULL, NULL };   /* OC windows 2..4 */
-static size_t g_oc_extra_sz[3]  = { 0, 0, 0 };
+ * scan the region directly via svcQueryMemory for the largest 64MB-aligned
+ * unmapped holes (and log the whole map for diagnosis). svcMapMemory only aliases
+ * into the stack region, so the OC windows must live here. */
+#define OC_MAX_EXTRA_WIN 11
+static void  *g_oc_extra_win[OC_MAX_EXTRA_WIN];   /* OC windows 2..12 */
+static size_t g_oc_extra_sz[OC_MAX_EXTRA_WIN];
 static int    g_oc_extra_n      = 0;
 extern int oc_arena_add_window(void *window, size_t window_bytes);
 static void *oc_find_stack_window(size_t want, size_t *out_size) {
@@ -520,7 +601,7 @@ static void *oc_find_stack_window(size_t want, size_t *out_size) {
   svcGetInfo(&sbase, InfoType_StackRegionAddress, CUR_PROCESS_HANDLE, 0);
   svcGetInfo(&ssize, InfoType_StackRegionSize,    CUR_PROCESS_HANDLE, 0);
   if (!sbase || !ssize) return NULL;
-  u64 ha[8], hl[8];
+  u64 ha[24], hl[24];
   int nh = 0;
   u64 end = sbase + ssize, a = sbase;
   int holes = 0, mapped = 0;
@@ -535,14 +616,14 @@ static void *oc_find_stack_window(size_t want, size_t *out_size) {
       if (he > hs) {
         u64 len = he - hs;
         if (len > best_l) best_l = len;
-        if (holes < 8)
+        if (holes < 16)
           debugPrintf("[oc] stack hole %d: %p .. %p (%u MB)\n",
                       holes, (void *)hs, (void *)he, (unsigned)(len >> 20));
         holes++;
         u64 al = (hs + (MMAP_ARENA_ALIGN - 1)) & ~(MMAP_ARENA_ALIGN - 1);
         if (al < he) {
           u64 av = (he - al) & ~(MMAP_ARENA_ALIGN - 1);
-          if (av >= MMAP_ARENA_ALIGN && nh < 8) { ha[nh] = al; hl[nh] = av; nh++; }
+          if (av >= MMAP_ARENA_ALIGN && nh < 24) { ha[nh] = al; hl[nh] = av; nh++; }
         }
       }
     } else mapped++;
@@ -563,7 +644,7 @@ static void *oc_find_stack_window(size_t want, size_t *out_size) {
   u64 avail = hl[0] > want ? want : hl[0];
   u64 total_res = avail;
   const u64 min_free = (u64)96 << 20;
-  for (int k = 1; k < nh && g_oc_extra_n < 3; k++) {
+  for (int k = 1; k < nh && g_oc_extra_n < OC_MAX_EXTRA_WIN; k++) {
     u64 v = hl[k] > want ? want : hl[k];
     if (total_res + v + min_free > ssize) {
       if (ssize <= total_res + min_free) break;
@@ -2273,6 +2354,11 @@ int main(int argc, char *argv[]) {
    * holds Unity's big reservations there and aliases pool pages in on mprotect.
    * Any failure leaves OC disabled and the engine runs on the heap-backed arena. */
   {
+    /* Pre-pin 8 Horizon KThreadLocalPages (56+ free TLS slots) BEFORE scanning
+     * StackRegion so future svcCreateThread calls never drop 4 KB TLS pages
+     * inside an uncommitted OC window (fixes intermittent rc=0xd401 crash!). */
+    oc_prewarm_tlr_pages(8);
+
     void *pool = NULL;
     size_t winsz = 0;
     void *win = oc_find_stack_window(OC_WINDOW_BYTES, &winsz);

@@ -1719,7 +1719,7 @@ static void arena_dontneed_range(void *addr, size_t len) {
 // heap-backed arena, so if OC setup fails the engine runs exactly as before.
 // Because decommits are never observed, the pool is a no-reclaim bump allocator.
 // ===========================================================================
-#define OC_NWIN 4
+#define OC_NWIN 12
 #define OC_NOSRC 0xFFFFFFFFu
 typedef struct {
   uint8_t  *base;               // window base (64MB-aligned)
@@ -1856,6 +1856,8 @@ static void *oc_alloc_locked(size_t len, size_t *got) {
 static volatile int    oc_fail_kind;          /* 0 none, 1 pool dry, 2 map fail */
 static volatile size_t oc_fail_need, oc_fail_live, oc_fail_pool;
 static volatile uint32_t oc_fail_rc;
+static volatile uint64_t oc_fail_dst, oc_fail_caddr, oc_fail_csize;
+static volatile uint32_t oc_fail_ctype;
 static volatile int    oc_note_pending;       /* 16 MB commit milestone         */
 static volatile size_t oc_note_live, oc_note_pool, oc_note_free;
 
@@ -1876,9 +1878,12 @@ static void oc_report_fail_unlocked(void) {
                  "(live %zu MB of %zu MB pool) -- raise OC_POOL_BYTES in config.h\n",
                  oc_fail_need, oc_fail_live, oc_fail_pool);
   else
-    debugLogNote("[oc] svcMapMemory FAILED rc=0x%x backing %zu pages "
-                 "(live %zu MB of %zu MB pool)\n",
-                 (unsigned)oc_fail_rc, oc_fail_need, oc_fail_live, oc_fail_pool);
+    debugLogNote("[oc] svcMapMemory FAILED rc=0x%x dst=0x%llx backing %zu pages "
+                 "(live %zu/%zu MB pool, collider=0x%llx size=0x%llx type=0x%x)\n",
+                 (unsigned)oc_fail_rc, (unsigned long long)oc_fail_dst,
+                 oc_fail_need, oc_fail_live, oc_fail_pool,
+                 (unsigned long long)oc_fail_caddr, (unsigned long long)oc_fail_csize,
+                 (unsigned)oc_fail_ctype);
 }
 
 /* Allocate a contiguous run of up to `want` free pages from `oc_pool_used[]`.
@@ -1956,7 +1961,18 @@ static int oc_commit_locked(void *addr, size_t len) {
     void *src = oc_pool + (size_t)srcpg * MMAP_PAGE;
     Result rc = svcMapMemory(dst, src, (u64)got * MMAP_PAGE);
     if (R_FAILED(rc)) {
+      u64 caddr = 0, csize = 0; u32 ctype = 0;
+      u64 qa = (u64)(uintptr_t)dst, qe = qa + (u64)got * MMAP_PAGE;
+      while (qa < qe) {
+        MemoryInfo mi; u32 pi;
+        if (R_FAILED(svcQueryMemory(&mi, &pi, qa))) break;
+        if (mi.type != MemType_Unmapped) { caddr = mi.addr; csize = mi.size; ctype = mi.type; break; }
+        if (mi.addr + mi.size <= qa) break;
+        qa = mi.addr + mi.size;
+      }
       oc_fail_kind = 2; oc_fail_need = got; oc_fail_rc = (uint32_t)rc;
+      oc_fail_dst = (uint64_t)(uintptr_t)dst;
+      oc_fail_caddr = caddr; oc_fail_csize = csize; oc_fail_ctype = ctype;
       oc_fail_live = (oc_live_pages * MMAP_PAGE) >> 20;
       oc_fail_pool = (oc_pool_pages * MMAP_PAGE) >> 20;
       for (size_t k = 0; k < got; k++) oc_pool_used[srcpg + k] = 0;
