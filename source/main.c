@@ -3192,13 +3192,14 @@ int main(int argc, char *argv[]) {
   {
     typedef void (*fn_on_vsync)(int64_t frame_time_ns);
     fn_on_vsync on_vsync = NULL;
+    int64_t vsync_virt_ns = 0;
     {
       uintptr_t ub = (uintptr_t)unity_mod.load_virtbase;
       if (*(volatile uint32_t *)(ub + PHI_ON_VSYNC_FN) == 0xF81E0FFEu) {
         on_vsync = (fn_on_vsync)(ub + PHI_ON_VSYNC_FN);
-        int64_t t0 = (int64_t)armTicksToNs(armGetSystemTick());
-        on_vsync(t0);
-        on_vsync(t0);
+        vsync_virt_ns = (int64_t)armTicksToNs(armGetSystemTick());
+        on_vsync(vsync_virt_ns);
+        on_vsync(vsync_virt_ns);
         debugPrintf("[vsync] Unity 6.3 60Hz VSync ticker armed @libunity+0x%x\n",
                     (unsigned)PHI_ON_VSYNC_FN);
       } else {
@@ -3212,19 +3213,47 @@ int main(int argc, char *argv[]) {
       debugPrintf("[boot] engine thread started (stack %u MB)\n",
                   (unsigned)(NX_ENGINE_STACK_BYTES >> 20));
       threadStart(&et);
-      int64_t last_vsync_ns = (int64_t)armTicksToNs(armGetSystemTick());
+      u64 last_real_tick = armGetSystemTick();
+      int was_susp = 0;
       while (!__atomic_load_n(&g_engine_done, __ATOMIC_ACQUIRE)) {
         if (__atomic_load_n(&g_applet_suspended, __ATOMIC_ACQUIRE)) {
+          was_susp = 1;
           svcSleepThread(33000000ULL);
-          last_vsync_ns = (int64_t)armTicksToNs(armGetSystemTick());
+          last_real_tick = armGetSystemTick();
           continue;
         }
         nx_looper_pump_fds(ui_looper);
         if (on_vsync) {
-          int64_t now_ns = (int64_t)armTicksToNs(armGetSystemTick());
-          if (now_ns - last_vsync_ns >= 16666667LL) {
-            last_vsync_ns = now_ns;
-            on_vsync(now_ns);
+          u64 now_tick = armGetSystemTick();
+          if (now_tick < last_real_tick) {
+            last_real_tick = now_tick;
+          } else {
+            int64_t step_ns = (int64_t)armTicksToNs(now_tick - last_real_tick);
+            if (was_susp) {
+              /* Resuming from HOME or Power Sleep: advance virtual VSync clock
+               * by two clean 60Hz frames so libunity+0x761b28 never sees a
+               * multi-second (cur_ns - prev_ns) delta and extrapolates Unity's
+               * TimeManager minutes into the future (which froze Time.deltaTime
+               * at 0 -> 0fps/overflow Graphy stats and invisible hit particles). */
+              was_susp = 0;
+              last_real_tick = now_tick;
+              vsync_virt_ns += 16666667LL;
+              on_vsync(vsync_virt_ns);
+              vsync_virt_ns += 16666667LL;
+              on_vsync(vsync_virt_ns);
+            } else if (step_ns >= 16666667LL) {
+              last_real_tick = now_tick;
+              if (step_ns > 50000000LL) {
+                /* Clamp any sleep/load stall >50ms to clean 60Hz steps */
+                vsync_virt_ns += 16666667LL;
+                on_vsync(vsync_virt_ns);
+                vsync_virt_ns += 16666667LL;
+                on_vsync(vsync_virt_ns);
+              } else {
+                vsync_virt_ns += step_ns;
+                on_vsync(vsync_virt_ns);
+              }
+            }
           }
         }
         svcSleepThread(2000000ULL);

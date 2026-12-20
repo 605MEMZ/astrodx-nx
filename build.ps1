@@ -85,7 +85,7 @@ if ($LASTEXITCODE -ne 0) { throw "stub_symbols failed" }
 & "$Devkit\devkitA64\bin\aarch64-none-elf-strip.exe" -s "$ProjectRoot\astrodx_nx.elf" -o "$ProjectRoot\astrodx_nx.stripped.elf"
 $icon = Join-Path $ProjectRoot 'icon.jpg'
 if (-not (Test-Path $icon)) { $icon = "$Devkit\libnx\default_icon.jpg" }
-& "$Devkit\tools\bin\nacptool.exe" --create "AstroDX 2.2 Pad+" "AstroDX NX" "2.2.0-pad3.4" "$ProjectRoot\astrodx_nx.nacp"
+& "$Devkit\tools\bin\nacptool.exe" --create "AstroDX 2.2 Pad+" "AstroDX NX" "2.2.0-pad3.5" "$ProjectRoot\astrodx_nx.nacp"
 & "$Devkit\tools\bin\elf2nro.exe" "$ProjectRoot\astrodx_nx.stripped.elf" "$ProjectRoot\astrodx_nx.nro" `
     "--icon=$icon" "--nacp=$ProjectRoot\astrodx_nx.nacp"
 Write-Host "built $ProjectRoot\astrodx_nx.nro"

@@ -2,7 +2,7 @@
 
 > 在 Nintendo Switch 上原生运行 **AstroDX** Android ARM64 版本的 Homebrew 兼容层 / Loader。
 
-**当前默认分支 (`unity6-2.2`)：AstroDX `2.2.0.0023`（Unity `6000.3.18f1` / Unity 6.3）— `v2.2.0-pad3.4`**  
+**当前默认分支 (`unity6-2.2`)：AstroDX `2.2.0.0023`（Unity `6000.3.18f1` / Unity 6.3）— `v2.2.0-pad3.5`**  
 **旧版维护分支 (`master`)：AstroDX `2.0.0-b4`（Unity 2022），与 2.2 独立共存**
 
 本仓库**仅包含纯开源加载器源码与构建脚本**，不包含任何 AstroDX 闭源二进制（`.so`）、Unity 游戏资源或谱面文件（BYO-APK）。  
@@ -25,7 +25,7 @@
 - [x] **原生中文悬浮设置面板**：按 `-` 减号键呼出，带判定环校准参考圈，实时预览并持久化至 `gamepad.cfg`
 - [x] **512 KB 零开销内存黑匣子日志**：正常游玩零 TF 卡写入，崩溃 / 卡死自动落盘，`L3 + R3` 一键导出快照
 - [x] **Title Override（39-bit）与桌面 NSP 前端（36-bit）双兼容**：预锁定 8 个 Horizon `KThreadLocalPage` + 12 个 OC 栈区窗口，彻底消除启动随机 `rc=0xd401` 与反复重试 `0xCE01` 崩溃
-- [x] **切 `HOME` / 后台干净挂起**：补全 `hosversion` 启动初始化，改用 `NoSuspend` 回调，在切后台时排空 GPU 命令队列、停止 `audout` 硬件流与看门狗，并同步存档与手柄设置
+- [x] **切 `HOME` / 休眠唤醒干净挂起与稳态时钟**：补全 `hosversion` 启动初始化，改用 `NoSuspend` 回调，切后台时排空 GPU、停止 `audout` 硬件流并同步存档；采用单调受限虚拟 VSync 时钟，彻底修复休眠/长暂停唤醒后 `Time.deltaTime` 归零导致的 `0fps` 异常与打击特效不显示
 - [x] **开箱即用与 FAT32 文件系统修复**：首次无存档启动自动写入默认 `ui_scale_factor = 0.8`（已有存档不覆盖）；内置教学谱零报错自动解压
 
 ---
@@ -151,6 +151,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 | Tag | 说明 |
 | --- | --- |
+| `v2.2.0-0023-pad3.5-release` | 改为单调受限虚拟 VSync 时钟（休眠/暂停唤醒钳位并补发两拍 60 Hz 节拍），根治休眠或长暂停唤醒后 `TimeManager` 外推至未来导致的 `0fps` 溢出与打击粒子特效不显示 |
 | `v2.2.0-0023-pad3.4-release` | 补回 `setsys` `hosversionSet` 启动初始化；改用 `AppletFocusHandlingMode_NoSuspend` 在切 `HOME` 时排空 GPU、停止 `audout` 硬件音频流并降低后台轮询 |
 | `v2.2.0-0023-pad3.3-release` | 新增切 `HOME` 挂起处理（暂停 vsync/audio/看门狗并同步存档）；移除未使用的 `socketInitializeDefault()`；补全 GLES3 FBO/BlendEq 状态保存与恢复 |
 | `v2.2.0-0023-pad3.2-release` | 启动前预锁定 8 个 Horizon `KThreadLocalPage` 并扩展至 12 个 OC 栈区窗口，根除随机 `rc=0xd401` 启动崩溃 |
@@ -228,7 +229,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 This repository contains **only open-source loader code and build scripts** — no AstroDX APKs, proprietary `.so` binaries, Unity assets, or charts are distributed (BYO-APK).
 
-## Key Features (`unity6-2.2` / `v2.2.0-pad3.4`)
+## Key Features (`unity6-2.2` / `v2.2.0-pad3.5`)
 
 - [x] Native Unity 6.3 (`6000.3.18f1`) bring-up with 60 Hz VSync, `ALooper`, and touch JNI
 - [x] Simplified Chinese UI via Switch `pl:u` shared fonts and SFNT `name` table rewriting
@@ -237,7 +238,7 @@ This repository contains **only open-source loader code and build scripts** — 
 - [x] **ADOFAI-style glowing tapered trails** (`OFF` / `SHORT` / `MEDIUM` / `LONG`)
 - [x] **Embedded Chinese GLES quick-settings overlay** (`-` Minus button, persisted in `gamepad.cfg`)
 - [x] **512 KB zero-IO RAM flight recorder** (`crash_report.log`, `hang_report.log`, `L3+R3` `snapshot.log`, optional `enable_debug.txt`)
-- [x] **Stability & HOME suspend fixes**: `KThreadLocalPage` pre-pinning + 12 OC windows (fixes random `0xd401` boot crashes), `hosversionSet` init, `NoSuspend` focus hook draining GPU & stopping `audout` cleanly, unused `socketInitializeDefault()` removed
+- [x] **Stability, Sleep/Wake & HOME suspend fixes**: `KThreadLocalPage` pre-pinning + 12 OC windows (fixes random `0xd401` boot crashes), `hosversionSet` init, `NoSuspend` focus hook draining GPU & stopping `audout` cleanly, clamped virtual VSync clock (fixes `0fps` overflow & missing hit particles after Power Sleep/pause), unused `socketInitializeDefault()` removed
 - [x] Compatible with both **Title Override (39-bit)** and **NSP forwarders (36-bit)**
 
 ## Setup & Notes
