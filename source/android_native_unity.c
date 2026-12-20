@@ -723,13 +723,15 @@ void android_native_draw_cursor(void){
    * 2. Viewport. The cursor shader maps render-space pixels straight to NDC, so
    *    it needs the viewport to cover the whole window; the engine may well
    *    have left it set to some intermediate render target. */
-  GLint prev_vao = 0, prev_fbo = 0, prev_active = 0, prev_sampler0 = 0;
+  GLint prev_vao = 0, prev_draw_fbo = 0, prev_read_fbo = 0, prev_active = 0, prev_sampler0 = 0;
   GLint prev_pbo = 0, prev_rowlen = 0, prev_skip_px = 0, prev_skip_row = 0, prev_align = 4;
+  GLint prev_beq_rgb = GL_FUNC_ADD, prev_beq_a = GL_FUNC_ADD;
   GLint vp[4];
   GLboolean prev_cm[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
   const GLboolean was_stencil = glIsEnabled(GL_STENCIL_TEST);
   glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
-  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_draw_fbo);
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_read_fbo);
   glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active);
   glActiveTexture(GL_TEXTURE0);
   glGetIntegerv(GL_SAMPLER_BINDING, &prev_sampler0);
@@ -738,10 +740,12 @@ void android_native_draw_cursor(void){
   glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &prev_skip_px);
   glGetIntegerv(GL_UNPACK_SKIP_ROWS, &prev_skip_row);
   glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_align);
+  glGetIntegerv(GL_BLEND_EQUATION_RGB, &prev_beq_rgb);
+  glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &prev_beq_a);
   glGetIntegerv(GL_VIEWPORT, vp);
   glGetBooleanv(GL_COLOR_WRITEMASK, prev_cm);
 
-  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
   glBindVertexArray(0);
   glBindSampler(0, 0);
   glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
@@ -749,6 +753,7 @@ void android_native_draw_cursor(void){
   glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
   glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glBlendEquation(GL_FUNC_ADD);
   glDisable(GL_STENCIL_TEST);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   glViewport(0, 0, (GLsizei)g_w, (GLsizei)g_h);
@@ -758,6 +763,7 @@ void android_native_draw_cursor(void){
   glViewport(vp[0], vp[1], vp[2], vp[3]);
   glColorMask(prev_cm[0], prev_cm[1], prev_cm[2], prev_cm[3]);
   if (was_stencil) glEnable(GL_STENCIL_TEST);
+  glBlendEquationSeparate((GLenum)prev_beq_rgb, (GLenum)prev_beq_a);
   glPixelStorei(GL_UNPACK_ROW_LENGTH, prev_rowlen);
   glPixelStorei(GL_UNPACK_SKIP_PIXELS, prev_skip_px);
   glPixelStorei(GL_UNPACK_SKIP_ROWS, prev_skip_row);
@@ -766,5 +772,6 @@ void android_native_draw_cursor(void){
   glBindSampler(0, (GLuint)prev_sampler0);
   glActiveTexture((GLenum)prev_active);
   glBindVertexArray((GLuint)prev_vao);
-  glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prev_draw_fbo);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prev_read_fbo);
 }

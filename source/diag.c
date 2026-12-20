@@ -56,6 +56,7 @@ static __thread DiagThread *self;       /* this thread's slot (host TLS)        
 
 static volatile int      g_frame = -1;
 static volatile uint64_t g_last_progress;   /* tick of last diag_frame()           */
+static volatile int      g_diag_suspended;  /* 1 while applet is out of focus      */
 static volatile int      g_wd_started;
 static Thread            g_wd_thread;
 
@@ -214,6 +215,11 @@ void diag_futex_spin(const void *obj) {
 
 void diag_frame(int frame) {
   g_frame = frame;
+  g_last_progress = now_tick();
+}
+
+void diag_set_suspended(int suspended) {
+  __atomic_store_n(&g_diag_suspended, suspended ? 1 : 0, __ATOMIC_RELEASE);
   g_last_progress = now_tick();
 }
 
@@ -485,6 +491,12 @@ static void watchdog_main(void *unused) {
 #endif
   for (;;) {
     svcSleepThread(DIAG_POLL_NS);
+    if (__atomic_load_n(&g_diag_suspended, __ATOMIC_ACQUIRE)) {
+      g_last_progress = now_tick();
+      last_dump = 0;
+      swap_dumped = 0;
+      continue;
+    }
     /* Never paused (this thread is not in the registry), so it can always
      * rescue a stop-the-world that has wedged. Must run before anything
      * else here: the rest of the tick may take locks. */

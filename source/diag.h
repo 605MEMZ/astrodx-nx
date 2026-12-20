@@ -64,6 +64,11 @@ void nx_gc_stopworld_watchdog(void);
  * `frame` is the current frame index (recorded for the dump header). */
 void diag_frame(int frame);
 
+/* Suspend/resume stall detection while the Switch applet is out of focus
+ * (HOME menu / sleep / album). Resuming resets the stall clock cleanly so
+ * waking from HOME/sleep never triggers a bogus hang dump or pauses threads. */
+void diag_set_suspended(int suspended);
+
 /* Spawn the watchdog. Idempotent. Call once after boot, before the loop. */
 void diag_watchdog_start(void);
 

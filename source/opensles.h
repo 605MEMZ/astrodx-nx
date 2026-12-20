@@ -20,6 +20,7 @@ uint32_t slCreateEngine(void **pEngine, uint32_t numOptions, const void *pEngine
                         const void *pInterfaceRequired);
 
 void opensles_shutdown(void);
+void opensles_set_suspended(int paused);
 
 
 int opensles_movie_begin(int requested_rate);

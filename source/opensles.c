@@ -649,6 +649,7 @@ static void SDLCALL audio_callback(void *ud, Uint8 *stream, int len) {
 #define NX_AUDOUT_STRIDE ((NX_AUDOUT_BYTES + 0xFFFu) & ~0xFFFu)
 
 static volatile int   g_audout_run = 0;
+static volatile int   g_audout_paused = 0;
 static int            g_audout_thr_started = 0;
 static Thread         g_audout_thr;
 static AudioOutBuffer g_audout_bufs[NX_AUDOUT_NBUFS];
@@ -661,19 +662,29 @@ static void audout_thread_fn(void *arg) {
     audoutAppendAudioOutBuffer(&g_audout_bufs[i]);
   }
   while (g_audout_run) {
+    if (__atomic_load_n(&g_audout_paused, __ATOMIC_ACQUIRE)) {
+      svcSleepThread(25000000ULL);
+      continue;
+    }
     AudioOutBuffer *rel = NULL;
     u32 cnt = 0;
     int drained = 0;
-    while (g_audout_run && R_SUCCEEDED(audoutGetReleasedAudioOutBuffer(&rel, &cnt)) && cnt > 0 && rel) {
+    while (g_audout_run && !__atomic_load_n(&g_audout_paused, __ATOMIC_ACQUIRE) &&
+           R_SUCCEEDED(audoutGetReleasedAudioOutBuffer(&rel, &cnt)) && cnt > 0 && rel) {
       audio_callback(NULL, (Uint8 *)rel->buffer, (int)NX_AUDOUT_BYTES);
       audoutAppendAudioOutBuffer(rel);
       drained = 1;
     }
     if (drained) continue;
+    if (__atomic_load_n(&g_audout_paused, __ATOMIC_ACQUIRE)) continue;
     rel = NULL; cnt = 0;
     Result rc = audoutWaitPlayFinish(&rel, &cnt, 50000000ULL);
     if (R_SUCCEEDED(rc) && cnt > 0 && rel) {
-      audio_callback(NULL, (Uint8 *)rel->buffer, (int)NX_AUDOUT_BYTES);
+      if (__atomic_load_n(&g_audout_paused, __ATOMIC_ACQUIRE)) {
+        memset(rel->buffer, 0, NX_AUDOUT_BYTES);
+      } else {
+        audio_callback(NULL, (Uint8 *)rel->buffer, (int)NX_AUDOUT_BYTES);
+      }
       audoutAppendAudioOutBuffer(rel);
     }
   }
@@ -884,6 +895,13 @@ uint32_t audio_fmod_write(const void *pcm, int bytes) {
 
 uint32_t audio_fmod_queued(void) {
   return g_fmod_dev ? SDL_GetQueuedAudioSize(g_fmod_dev) : 0;
+}
+
+void opensles_set_suspended(int paused) {
+  __atomic_store_n(&g_audout_paused, paused ? 1 : 0, __ATOMIC_RELEASE);
+  if (g_fmod_dev) {
+    SDL_PauseAudioDevice(g_fmod_dev, paused ? 1 : 0);
+  }
 }
 
 // --- buffer queue interface -------------------------------------------------

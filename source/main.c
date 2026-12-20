@@ -1461,7 +1461,58 @@ static void nx_boot_il2cpp_hacks(void) {
  * and libnx aborted with svcBreak. 8 MB is what the engine expects on a
  * real Android thread. */
 #define NX_ENGINE_STACK_BYTES (8u * 1024 * 1024)
-static volatile int g_engine_done = 0;
+static volatile int g_engine_done      = 0;
+static volatile int g_applet_suspended = 0;
+static AppletHookCookie g_applet_hook;
+
+extern void nxdp_save_settings(void);
+
+static void on_applet_hook(AppletHookType hook, void *param)
+{
+  (void)param;
+  extern void *fake_env, *fake_unityplayer_thiz;
+
+  if (hook == AppletHookType_OnFocusState) {
+    AppletFocusState fs = appletGetFocusState();
+    if (fs != AppletFocusState_InFocus) {
+      if (!__atomic_load_n(&g_applet_suspended, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&g_applet_suspended, 1, __ATOMIC_RELEASE);
+        diag_set_suspended(1);
+        opensles_set_suspended(1);
+        unity_prefs_sync();
+        nxdp_save_settings();
+        if (Unity_nativeFocusChanged && fake_env && fake_unityplayer_thiz)
+          Unity_nativeFocusChanged(fake_env, fake_unityplayer_thiz, 0);
+        debugPrintf("[applet] focus lost (state=%d) -> suspended vsync/audio/watchdog\n", (int)fs);
+      }
+    } else {
+      if (__atomic_load_n(&g_applet_suspended, __ATOMIC_ACQUIRE)) {
+        opensles_set_suspended(0);
+        diag_set_suspended(0);
+        __atomic_store_n(&g_applet_suspended, 0, __ATOMIC_RELEASE);
+        if (Unity_nativeFocusChanged && fake_env && fake_unityplayer_thiz)
+          Unity_nativeFocusChanged(fake_env, fake_unityplayer_thiz, 1);
+        debugPrintf("[applet] focus restored -> resumed\n");
+      }
+    }
+  } else if (hook == AppletHookType_OnResume) {
+    if (__atomic_load_n(&g_applet_suspended, __ATOMIC_ACQUIRE)) {
+      opensles_set_suspended(0);
+      diag_set_suspended(0);
+      __atomic_store_n(&g_applet_suspended, 0, __ATOMIC_RELEASE);
+      if (Unity_nativeFocusChanged && fake_env && fake_unityplayer_thiz)
+        Unity_nativeFocusChanged(fake_env, fake_unityplayer_thiz, 1);
+      debugPrintf("[applet] OnResume -> resumed\n");
+    }
+  } else if (hook == AppletHookType_OnExitRequest) {
+    __atomic_store_n(&g_applet_suspended, 1, __ATOMIC_RELEASE);
+    diag_set_suspended(1);
+    opensles_set_suspended(1);
+    unity_prefs_sync();
+    nxdp_save_settings();
+    debugPrintf("[applet] OnExitRequest -> flushed prefs/settings\n");
+  }
+}
 
 static void nx_engine_thread(void *arg)
 {
@@ -1539,8 +1590,18 @@ static void nx_engine_thread(void *arg)
    * catch the first-present hang and dump the thread blocked in eglSwapBuffers. */
   diag_watchdog_start();
 
+  /* Receive OnFocusState notifications BEFORE Horizon suspends the process on
+   * HOME / Sleep / Album so we cleanly stop vsync, audio, GPU submits, and the
+   * stall watchdog instead of colliding with Horizon am/nvdrv during suspend. */
+  appletSetFocusHandlingMode(AppletFocusHandlingMode_SuspendHomeSleepNotify);
+  appletHook(&g_applet_hook, on_applet_hook, NULL);
+
   int frame = 0;
   while (appletMainLoop() && !jni_quit_requested) {
+    if (__atomic_load_n(&g_applet_suspended, __ATOMIC_ACQUIRE)) {
+      svcSleepThread(33000000ULL);
+      continue;
+    }
     diag_frame(frame);   // heartbeat: lets the watchdog see progress (or its absence)
     nx_time_tick();      // advance our managed-Time clock once per frame
     /* fbstub42: the engine clock is now fixed at its true source by the
@@ -1641,6 +1702,10 @@ static void nx_engine_thread(void *arg)
     frame++;
   }
 
+  appletUnhook(&g_applet_hook);
+  diag_set_suspended(1);
+  opensles_set_suspended(1);
+
   /* Commit any sensitivity change made inside the last 3 seconds -- the pointer
    * normally debounces its own save, so quitting quickly after a D-pad tweak
    * would otherwise lose it. */
@@ -1656,7 +1721,6 @@ static void nx_engine_thread(void *arg)
 
   opensles_shutdown();
   SDL_Quit();
-  socketExit();
 
   /* Normal quit: same path as libnx (services down, then back into the loader)
    * minus the destructors that fault over the mapped Android .so images.
@@ -2105,9 +2169,8 @@ int main(int argc, char *argv[]) {
                  (void *)((uintptr_t)g_mem_arena_base + g_mem_arena_bytes));
   printf("astrodx_nx: root=%s\n", nx_root()); consoleUpdate(NULL);
   (void)argc; (void)argv;
-  socketInitializeDefault();
-  boot_probe("socketInitializeDefault done");
-  printf("astrodx_nx: socket ok\n"); consoleUpdate(NULL);
+  /* NOTE: socketInitializeDefault() intentionally omitted -- AstroDX runs
+   * offline and skipping bsd:u saves a TransferMemory + SystemUnsafe session. */
   /* debug.log is opened O_APPEND, so one file can hold several runs. Say so at
    * the top of each: a log with two boots in it looks like one run that created
    * twice as many of everything, and that misread cost real time once already. */
@@ -3131,6 +3194,11 @@ int main(int argc, char *argv[]) {
       threadStart(&et);
       int64_t last_vsync_ns = (int64_t)armTicksToNs(armGetSystemTick());
       while (!__atomic_load_n(&g_engine_done, __ATOMIC_ACQUIRE)) {
+        if (__atomic_load_n(&g_applet_suspended, __ATOMIC_ACQUIRE)) {
+          svcSleepThread(33000000ULL);
+          last_vsync_ns = (int64_t)armTicksToNs(armGetSystemTick());
+          continue;
+        }
         nx_looper_pump_fds(ui_looper);
         if (on_vsync) {
           int64_t now_ns = (int64_t)armTicksToNs(armGetSystemTick());
