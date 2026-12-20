@@ -11,15 +11,20 @@
 
 #include <stdint.h>
 
-int debugPrintf(char *text, ...);
+int  debugPrintf(char *text, ...);
 void debugLogForceOn(void); /* enable logging even in a DEBUG_LOG 0 build      */
 int  debugLogNote(char *text, ...);  /* rare important event; always written    */
 void debugLogFlush(void);
 void debugLogFlushNolock(void);
-extern volatile int g_log_nolock;   /* set during exception dumps: log without locks */ /* exception-path flush: no mutex, never blocks */   /* force-flush the log buffer (crash handler) */
+extern volatile int g_log_nolock;   /* set during exception dumps: log without locks */
 void debugLogClose(void);   /* flush + fsync + close: crash path only     */
 int  debugLogTryLock(void); /* GC stop-world safety check                 */
 void debugLogUnlock(void);
+/* Flight-recorder (DEBUG_LOG == 2) helpers: zero-IO RAM ring during normal play;
+ * dumped to SD card automatically on crash/hang or on demand via HUD / L3+R3. */
+void debugLogCheckEnableFile(void);
+int  debugLogDumpFlight(const char *filename);
+int  debugLogBeginCrashDump(void);
 
 void cpu_boost(int on);
 

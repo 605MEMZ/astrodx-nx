@@ -2013,6 +2013,7 @@ int main(int argc, char *argv[]) {
    * path -- is relative to this, so it has to be resolved before the first
    * debugPrintf opens debug.log. Works from any folder under /switch. */
   nx_root_init(argc, argv);
+  debugLogCheckEnableFile();
   boot_probe_fmt("nx_root_init done: root=%s", nx_root());
   boot_probe_fmt("so arena: base=%p limit=0x%zx", heap_so_base, heap_so_limit);
   boot_probe_fmt("mem geom: total=%zu MB newlib=%zu MB so=%zu MB arena=%zu MB",

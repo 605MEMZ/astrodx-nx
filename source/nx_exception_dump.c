@@ -422,11 +422,12 @@ static volatile int xd_raw_ok = 0;
  * __appInit(). Both known install folders are tried so the dump appears
  * whatever the card was set up as. */
 static int xd_raw_open(void) {
-  static const char *paths[2] = {
+  static const char *paths[3] = {
+    "sdmc:/switch/astrodx220/crash_report.log",
     "sdmc:/switch/astrodx2022/debug_crash.log",
     "sdmc:/switch/astrodx/debug_crash.log",
   };
-  for (unsigned i = 0; i < 2; i++) {
+  for (unsigned i = 0; i < 3; i++) {
     int fd = open(paths[i], O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd >= 0) return fd;
   }
@@ -454,34 +455,45 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx) {
   g_log_nolock = 1;               /* dump lines must never block on the log mutex */
 
   /* FIRST LINE, RAW. Before any buffered/lock/open path that can silently
-   * fail, write the fault header straight to the card with its own fd. This
-   * proved necessary: two runs died with only the depth-2 notice and zero
-   * depth-1 lines, hiding the real fault. */
-  {
-    char raw[192];
-    int n = snprintf(raw, sizeof raw,
-        "[xd1] FAULT pc=%s far=%016lx esr=%08x\n",
-        xd_sym(ctx->pc.x, (char[96]){0}, 96), (unsigned long)ctx->far.x, ctx->esr);
-    /* A fault BEFORE __appInit() reaches fsInitialize()/fsdevMountSdmc() makes
-     * open() fail and the dump vanish -- which is exactly the "black screen, not
-     * one file on the card" signature. Bring fs up from here (both calls are
-     * refcounted, so a second call after __appInit() succeeded is harmless),
-     * then retry the open. */
+   * fail, persist the 512 KB flight recorder (when DEBUG_LOG==2) + fault header
+   * straight to crash_report.log. If SD isn't mounted yet (fault inside
+   * __appInit), bring fs up once and retry. */
+  if (depth == 1) {
     static volatile int xd_mount_tried = 0;
-    int fd = xd_raw_open();
-    if (fd < 0 && !xd_mount_tried) {
+    int flight_ok = debugLogBeginCrashDump();
+    if (!flight_ok && !xd_mount_tried) {
       xd_mount_tried = 1;
       fsInitialize();
       fsdevMountSdmc();
-      fd = xd_raw_open();
+      flight_ok = debugLogBeginCrashDump();
     }
-    if (fd >= 0) {
-      if (n > 0 && write(fd, raw, (size_t)n) > 0) xd_raw_ok = 1;
-      /* The buffered [xd] block below can still be lost (a fault inside the
-       * dumper, a full buffer, or the process dying before the flush). Two more
-       * raw lines cost nothing and always carry the context needed to name the
-       * fault: caller, stack, first arguments, and the offset from main(). */
-      {
+    char sym_pc[96] = {0};
+    xd_sym(ctx->pc.x, sym_pc, sizeof sym_pc);
+    extern uintptr_t g_self_main;
+    if (flight_ok) {
+      xd_raw_ok = 1;
+      debugPrintf("[xd1] FAULT pc=%s far=%016lx esr=%08x\n",
+                  sym_pc, (unsigned long)ctx->far.x, ctx->esr);
+      debugPrintf("[xd1]  lr=%016lx sp=%016lx fp=%016lx  x0=%016lx x1=%016lx x2=%016lx x3=%016lx\n",
+                  (unsigned long)ctx->lr.x, (unsigned long)ctx->sp.x,
+                  (unsigned long)ctx->fp.x,
+                  (unsigned long)ctx->cpu_gprs[0].x, (unsigned long)ctx->cpu_gprs[1].x,
+                  (unsigned long)ctx->cpu_gprs[2].x, (unsigned long)ctx->cpu_gprs[3].x);
+      if (g_self_main) {
+        debugPrintf("[xd1]  pc-main=%+ld lr-main=%+ld  desc=0x%x\n",
+                    (long)((uintptr_t)ctx->pc.x - g_self_main),
+                    (long)((uintptr_t)ctx->lr.x - g_self_main),
+                    (unsigned)ctx->error_desc);
+      }
+      debugLogFlushNolock();
+    } else {
+      int fd = xd_raw_open();
+      if (fd >= 0) {
+        char raw[192];
+        int n = snprintf(raw, sizeof raw,
+            "[xd1] FAULT pc=%s far=%016lx esr=%08x\n",
+            sym_pc, (unsigned long)ctx->far.x, ctx->esr);
+        if (n > 0 && write(fd, raw, (size_t)n) > 0) xd_raw_ok = 1;
         char r2[320];
         int n2 = snprintf(r2, sizeof r2,
             "[xd1]  lr=%016lx sp=%016lx fp=%016lx  x0=%016lx x1=%016lx x2=%016lx x3=%016lx\n",
@@ -490,7 +502,6 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx) {
             (unsigned long)ctx->cpu_gprs[0].x, (unsigned long)ctx->cpu_gprs[1].x,
             (unsigned long)ctx->cpu_gprs[2].x, (unsigned long)ctx->cpu_gprs[3].x);
         if (n2 > 0) write(fd, r2, (size_t)n2);
-        extern uintptr_t g_self_main;
         if (g_self_main) {
           char r3[256];
           int n3 = snprintf(r3, sizeof r3,
@@ -500,9 +511,9 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx) {
               (unsigned)ctx->error_desc);
           if (n3 > 0) write(fd, r3, (size_t)n3);
         }
+        fsync(fd);
+        close(fd);
       }
-      fsync(fd);
-      close(fd);
     }
   }
 

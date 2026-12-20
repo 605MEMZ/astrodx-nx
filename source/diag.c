@@ -11,6 +11,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 
+#include "config.h"
 #include "diag.h"
 #include "util.h"   /* debugPrintf */
 #include "so_util.h" /* so_find_module_by_addr for backtrace symbolication */
@@ -18,8 +19,15 @@
 /* ------------------------------------------------------------------ tunables */
 #define DIAG_MAX_THREADS   96
 #define DIAG_POLL_NS       (1000ull * 1000ull * 1000ull)   /* watchdog tick: 1s */
+#if DEBUG_LOG == 2
+#define DIAG_STALL_NS      (8000ull * 1000ull * 1000ull)   /* declare stall: 8s  */
+#define DIAG_REDUMP_NS     (8000ull * 1000ull * 1000ull)   /* re-dump cadence    */
+#define DIAG_SWAP_STALL_MS 5000ull
+#else
 #define DIAG_STALL_NS      (6000ull * 1000ull * 1000ull)   /* declare stall: 6s  */
 #define DIAG_REDUMP_NS     (6000ull * 1000ull * 1000ull)   /* re-dump cadence    */
+#define DIAG_SWAP_STALL_MS 2000ull
+#endif
 
 typedef struct {
   volatile int          in_use;
@@ -470,6 +478,9 @@ static void watchdog_main(void *unused) {
   if (g_last_progress == 0) g_last_progress = now_tick();
   extern volatile u64 g_swap_enter_tick;   /* armed by egl_SwapBuffers_log */
   uint64_t swap_dumped = 0;
+#if DEBUG_LOG == 2
+  int hang_dumps = 0;
+#endif
   for (;;) {
     svcSleepThread(DIAG_POLL_NS);
     /* Never paused (this thread is not in the registry), so it can always
@@ -480,20 +491,28 @@ static void watchdog_main(void *unused) {
     uint64_t idle = now - g_last_progress;
     /* A present blocked inside eglSwapBuffers is the render thread stuck in
      * mesa; it may not trip the frame-stall promptly. Catch it fast: if a
-     * swap has been in flight > 2s and we have not dumped for it, dump once
+     * swap has been in flight > threshold and we have not dumped for it, dump once
      * so UnityMain's in-mesa backtrace reaches disk. */
     u64 se = g_swap_enter_tick;
     if (se) {
       u64 in_flight_ms = armTicksToNs(armGetSystemTick() - se) / 1000000ull;
-      if (in_flight_ms > 2000 && swap_dumped != se) {
+      if (in_flight_ms > DIAG_SWAP_STALL_MS && swap_dumped != se) {
         dump_threads(++episode, now);
+#if DEBUG_LOG == 2
+        if (hang_dumps < 3) {
+          debugLogDumpFlight("hang_report.log");
+          hang_dumps++;
+        }
+#endif
         swap_dumped = se;
         last_dump = now;
       }
     } else {
       swap_dumped = 0;
     }
-    /* round 62: bounded periodic sample during the loading phase */
+#if DEBUG_LOG == 1
+    /* round 62: bounded periodic sample during the loading phase (live-log builds only;
+     * skipped in Flight Recorder mode to avoid pausing threads during normal load) */
     { static uint64_t last_probe = 0; static int probes = 0;
       if (probes < 12 &&
           (last_probe == 0 || tick_to_ns(now - last_probe) >= 4000000000ull)) {
@@ -503,9 +522,16 @@ static void watchdog_main(void *unused) {
         last_dump = now;
       }
     }
+#endif
     if (tick_to_ns(idle) >= DIAG_STALL_NS) {
       if (last_dump == 0 || tick_to_ns(now - last_dump) >= DIAG_REDUMP_NS) {
         dump_threads(++episode, now);
+#if DEBUG_LOG == 2
+        if (hang_dumps < 3) {
+          debugLogDumpFlight("hang_report.log");
+          hang_dumps++;
+        }
+#endif
         last_dump = now;
       }
     } else {

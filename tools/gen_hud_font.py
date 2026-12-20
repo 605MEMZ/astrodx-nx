@@ -16,10 +16,12 @@ FONT_CANDIDATES = [
 HUD_TEXT = (
     "AstroDX 手柄增强设置"
     "触点样式圆点圆环十字菱形"
+    "拖尾效果关闭短中长"
     "触点大小不透明度"
     "左点颜色右点颜色"
     "蓝色青色薄荷黄绿黄色橙色红色粉色紫色白色"
     "判定环半径圆心纵偏摇杆死区自动隐藏关闭秒"
+    "导出运行日志已保存失败"
     "恢复默认按重置"
     "十字键调节肩键测试保存并关闭"
 )
@@ -33,9 +35,9 @@ def main():
     cps = sorted(set(range(0x20, 0x7F)) | {ord(ch) for ch in HUD_TEXT})
     print(f"Font: {font_path}, total glyphs: {len(cps)}")
 
-    font_px = 14
-    cell = 19
-    cols = 13
+    font_px = 13
+    cell = 18
+    cols = 14
     rows = (len(cps) + cols - 1) // cols
     # Power-of-two texture dimensions for maximum GLES2 compatibility
     atlas_w = 1
@@ -50,6 +52,8 @@ def main():
     atlas = Image.new("L", (atlas_w, atlas_h), 0)
 
     glyphs = []
+    worst_x = 0
+    worst_y = 0
     for idx, cp in enumerate(cps):
         ch = chr(cp)
         gx = (idx % cols) * cell
@@ -63,9 +67,12 @@ def main():
         if ch != " ":
             ox = 1 - min(0, bbox[0])
             oy = 0
+            worst_x = max(worst_x, ox + bbox[2])
+            worst_y = max(worst_y, oy + bbox[3])
             sd.text((ox, oy), ch, fill=255, font=font)
             atlas.paste(scratch, (gx, gy))
         glyphs.append((cp, gx, gy, cell, cell, max(4, min(cell, adv))))
+    print(f"Max ink extents: worst_x={worst_x}/{cell}, worst_y={worst_y}/{cell}")
 
     raw = atlas.tobytes()
     out_path = os.path.join(os.path.dirname(__file__), "..", "source", "nx_hud_font_zh.h")

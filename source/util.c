@@ -19,14 +19,186 @@
 #include "config.h"
 
 /* ===========================================================================
- * File logging.
+ * File / Flight-Recorder logging.
  *
- * DEBUG_LOG 0 means ABSOLUTE SILENCE: debug.log is never created, not even by
- * a crash. The whole block below is compiled out and every entry point becomes
- * an empty stub, so there is no file, no formatting cost and no SD traffic of
- * any kind. DEBUG_LOG 1 restores normal logging.
+ *   DEBUG_LOG 0 : Absolute silence (no buffer, no SD writes).
+ *   DEBUG_LOG 1 : Live streaming to debug.log.
+ *   DEBUG_LOG 2 : Zero-IO 512 KB RAM Flight Recorder (ring buffer in RAM during
+ *                 normal play -> 0 SD card writes, 0 stutter). Automatically
+ *                 dumps the last 512 KB + crash/hang trace to crash_report.log
+ *                 or hang_report.log on fault/stall, or to snapshot.log on user
+ *                 request (Pad+ HUD / L3+R3). Creating an empty file
+ *                 <game_dir>/enable_debug.txt temporarily turns on live SD logging.
  * =========================================================================== */
-#if DEBUG_LOG
+#if DEBUG_LOG == 2
+
+#define FLIGHT_RING_SIZE (512 * 1024)
+
+static Mutex        g_log_lock;
+static char         g_ring[FLIGHT_RING_SIZE];
+static size_t       g_ring_head    = 0;
+static int          g_ring_wrapped = 0;
+static int          g_log_fd       = -1;   /* only opened if crash dump or enable_debug.txt */
+static volatile int g_stream_live  = 0;    /* 1 => also write directly to g_log_fd */
+static volatile int g_log_on       = 1;
+volatile int        g_log_nolock   = 0;
+
+static void write_all_fd(int fd, const char *p, size_t n) {
+  size_t off = 0;
+  while (off < n) {
+    ssize_t w = write(fd, p + off, n - off);
+    if (w <= 0) break;
+    off += (size_t)w;
+  }
+}
+
+static void ring_append_raw(const char *data, size_t n) {
+  if (n >= FLIGHT_RING_SIZE) {
+    data += (n - FLIGHT_RING_SIZE);
+    n = FLIGHT_RING_SIZE;
+    memcpy(g_ring, data, n);
+    g_ring_head = 0;
+    g_ring_wrapped = 1;
+    return;
+  }
+  size_t first = FLIGHT_RING_SIZE - g_ring_head;
+  if (n <= first) {
+    memcpy(g_ring + g_ring_head, data, n);
+    g_ring_head += n;
+    if (g_ring_head == FLIGHT_RING_SIZE) { g_ring_head = 0; g_ring_wrapped = 1; }
+  } else {
+    memcpy(g_ring + g_ring_head, data, first);
+    memcpy(g_ring, data + first, n - first);
+    g_ring_head = n - first;
+    g_ring_wrapped = 1;
+  }
+}
+
+static void dump_ring_to_fd(int fd) {
+  char hdr[192];
+  int hl = snprintf(hdr, sizeof hdr,
+                    "=== AstroDX NX Pad+ Flight Recorder (%s) ===\n"
+                    "=== ring=%u KB wrapped=%d ===\n",
+                    PHI_SRC_REV, (unsigned)(FLIGHT_RING_SIZE / 1024), g_ring_wrapped);
+  if (hl > 0) write_all_fd(fd, hdr, (size_t)hl);
+  if (g_ring_wrapped && g_ring_head < FLIGHT_RING_SIZE)
+    write_all_fd(fd, g_ring + g_ring_head, FLIGHT_RING_SIZE - g_ring_head);
+  if (g_ring_head > 0)
+    write_all_fd(fd, g_ring, g_ring_head);
+}
+
+void debugLogCheckEnableFile(void) {
+  char p[512];
+  snprintf(p, sizeof p, "%s/enable_debug.txt", nx_root());
+  if (access(p, F_OK) == 0) {
+    mutexLock(&g_log_lock);
+    if (g_log_fd < 0)
+      g_log_fd = open(LOG_NAME, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (g_log_fd >= 0) {
+      g_stream_live = 1;
+      dump_ring_to_fd(g_log_fd);
+    }
+    mutexUnlock(&g_log_lock);
+  }
+}
+
+int debugLogDumpFlight(const char *filename) {
+  if (!filename || !filename[0]) return 0;
+  char path[512];
+  snprintf(path, sizeof path, "%s/%s", nx_root(), filename);
+  mutexLock(&g_log_lock);
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd >= 0) {
+    dump_ring_to_fd(fd);
+    fsync(fd);
+    close(fd);
+  }
+  mutexUnlock(&g_log_lock);
+  return fd >= 0 ? 1 : 0;
+}
+
+/* Called from __libnx_exception_handler (lock-free!). Opens crash_report.log,
+ * writes the entire 512 KB pre-crash RAM flight recorder, and enables direct
+ * streaming so all subsequent [xd] crash lines append to the same file. */
+int debugLogBeginCrashDump(void) {
+  g_log_nolock = 1;
+  g_log_on     = 1;
+  char p0[512];
+  snprintf(p0, sizeof p0, "%s/crash_report.log", nx_root());
+  const char *cands[3] = {
+    p0,
+    "sdmc:/switch/astrodx220/crash_report.log",
+    "sdmc:/switch/astrodx/crash_report.log",
+  };
+  int fd = -1;
+  for (int i = 0; i < 3; i++) {
+    fd = open(cands[i], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) break;
+  }
+  if (fd < 0) return 0;
+  if (g_log_fd >= 0) close(g_log_fd);
+  g_log_fd = fd;
+  g_stream_live = 1;
+  dump_ring_to_fd(fd);
+  static const char sep[] = "\n--- LIVE EXCEPTION DUMP FOLLOWS ---\n";
+  write_all_fd(fd, sep, sizeof(sep) - 1);
+  return 1;
+}
+
+void debugLogForceOn(void)     { g_log_on = 1; }
+int  debugLogTryLock(void)     { return mutexTryLock(&g_log_lock); }
+void debugLogUnlock(void)      { mutexUnlock(&g_log_lock); }
+
+void debugLogFlush(void) {
+  mutexLock(&g_log_lock);
+  if (g_log_fd >= 0) fsync(g_log_fd);
+  mutexUnlock(&g_log_lock);
+}
+
+void debugLogFlushNolock(void) {
+  if (g_log_fd >= 0) fsync(g_log_fd);
+}
+
+void debugLogClose(void) {
+  mutexLock(&g_log_lock);
+  if (g_log_fd >= 0) {
+    fsync(g_log_fd);
+    close(g_log_fd);
+    g_log_fd = -1;
+    g_stream_live = 0;
+  }
+  mutexUnlock(&g_log_lock);
+}
+
+int debugLogNote(char *text, ...) {
+  va_list ap; va_start(ap, text);
+  char line[512];
+  int n = vsnprintf(line, sizeof line, text, ap);
+  va_end(ap);
+  if (n > 0) debugPrintf("%s", line);
+  return n;
+}
+
+int debugPrintf(char *text, ...) {
+  if (!g_log_on) return 0;
+  static char line[2048];
+  const int nolock = g_log_nolock;
+  if (!nolock) mutexLock(&g_log_lock);
+  va_list list;
+  va_start(list, text);
+  int n = vsnprintf(line, sizeof line, text, list);
+  va_end(list);
+  if (n > 0) {
+    if (n > (int)sizeof line - 1) n = (int)sizeof line - 1;
+    ring_append_raw(line, (size_t)n);
+    if (g_stream_live && g_log_fd >= 0)
+      write_all_fd(g_log_fd, line, (size_t)n);
+  }
+  if (!nolock) mutexUnlock(&g_log_lock);
+  return 0;
+}
+
+#elif DEBUG_LOG == 1
 
 /* Log buffer state. g_log_buf accumulates formatted lines; log_flush_locked
  * writes it out in one syscall. debugLogFlush() is the public, lock-taking
@@ -207,6 +379,10 @@ int debugPrintf(char *text, ...) {
   return 0;
 }
 
+void debugLogCheckEnableFile(void) { }
+int  debugLogDumpFlight(const char *filename) { (void)filename; return 0; }
+int  debugLogBeginCrashDump(void) { return 0; }
+
 #else   /* DEBUG_LOG 0 -- silent build: nothing is ever opened or written */
 
 volatile int g_log_nolock = 0;
@@ -216,6 +392,9 @@ void debugLogForceOn(void)          { }
 void debugLogFlush(void)            { }
 void debugLogFlushNolock(void)      { }
 void debugLogClose(void)            { }
+void debugLogCheckEnableFile(void)  { }
+int  debugLogDumpFlight(const char *filename) { (void)filename; return 0; }
+int  debugLogBeginCrashDump(void)   { return 0; }
 /* The GC stop-the-world safety check asks whether the log lock is free before
  * it trusts a pause. With logging compiled out the lock does not exist and can
  * never be held, so the honest answer is "free". */

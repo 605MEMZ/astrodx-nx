@@ -24,6 +24,7 @@
 #include <math.h>
 
 #include "config.h"
+#include "util.h"
 #include "nx_dual_pointer.h"
 #include "nx_hud_font_zh.h"
 
@@ -36,6 +37,7 @@
 
 /* ------------------------------------------------------------------ defaults */
 #define DEF_STYLE         NXDP_STYLE_DOT
+#define DEF_TRAIL_MODE    TRAIL_MEDIUM
 #define DEF_DOT_SIZE      0.75f
 #define DEF_DOT_ALPHA     0.65f
 #define DEF_LEFT_RGB      0x3373FFu
@@ -47,6 +49,21 @@
 
 #define SETTINGS_DEBOUNCE_NS 1500000000ULL  /* 1.5s */
 #define FADE_OUT_SEC         0.35
+#define TOAST_SHOW_SEC       2.2
+#define TOAST_FADE_SEC       0.35
+
+/* ADOFAI-style glowing tapered trail presets */
+#define TRAIL_MAX 24
+enum {
+  TRAIL_OFF = 0,
+  TRAIL_SHORT,
+  TRAIL_MEDIUM,
+  TRAIL_LONG,
+  TRAIL_COUNT
+};
+static const char *kTrailNames[TRAIL_COUNT] = { "OFF", "SHORT", "MEDIUM", "LONG" };
+static const char *kTrailZh[TRAIL_COUNT]    = { "关闭", "短", "中", "长" };
+static const int   kTrailLen[TRAIL_COUNT]   = { 0, 10, 16, 24 };
 
 /* Curated vivid color presets for in-overlay Left/Right Color cycling.
  * Arbitrary #RRGGBB values written in gamepad.cfg are also preserved. */
@@ -74,6 +91,7 @@ static const char *kStyleZh[NXDP_STYLE_COUNT] = {
 
 enum {
   MENU_STYLE = 0,
+  MENU_TRAIL,
   MENU_SIZE,
   MENU_ALPHA,
   MENU_LEFT_COLOR,
@@ -82,6 +100,7 @@ enum {
   MENU_RING_Y_OFF,
   MENU_DEADZONE,
   MENU_IDLE_HIDE,
+  MENU_DUMP_LOG,
   MENU_RESET,
   MENU_ITEM_COUNT
 };
@@ -117,6 +136,17 @@ static int   s_side_active[2] = { 0, 0 };
 static float s_side_alpha[2]  = { 0.0f, 0.0f };
 static u64   s_side_tick[2]   = { 0, 0 };
 
+/* Per-side ADOFAI trail history ([0] = newest head position) */
+static float s_trail_x[2][TRAIL_MAX];
+static float s_trail_y[2][TRAIL_MAX];
+static int   s_trail_n[2] = { 0, 0 };
+
+/* Snapshot-log export feedback (HUD row + global L3+R3 toast) */
+static int   s_dump_status = 0;  /* 0=idle, 1=saved, -1=failed */
+static u64   s_dump_tick   = 0;
+static int   s_toast_ok    = 0;  /* 0=none, 1=saved, -1=failed */
+static u64   s_toast_tick  = 0;
+
 /* Overlay settings menu state */
 static int   s_menu_open       = 0;
 static int   s_menu_sel        = 0;
@@ -126,6 +156,7 @@ static int   s_dpad_hold_h     = 0;
 
 /* User-customizable settings (persisted in gamepad.cfg) */
 static int      s_style         = DEF_STYLE;
+static int      s_trail_mode    = DEF_TRAIL_MODE;
 static float    s_dot_size      = DEF_DOT_SIZE;
 static float    s_dot_alpha     = DEF_DOT_ALPHA;
 static uint32_t s_left_rgb      = DEF_LEFT_RGB;
@@ -148,6 +179,10 @@ typedef struct {
   float    side_alpha[2];
   float    cx[2], cy[2];
   int      tap[2];
+  int      trail_mode;
+  int      trail_n[2];
+  float    trail_x[2][TRAIL_MAX];
+  float    trail_y[2][TRAIL_MAX];
   int      menu_open;
   int      menu_sel;
   int      style;
@@ -159,6 +194,9 @@ typedef struct {
   float    ring_y_off;
   float    deadzone;
   float    idle_hide_sec;
+  int      dump_status;
+  int      toast_ok;
+  float    toast_alpha;
 } DrawSnap;
 
 static Mutex    s_snap_lock;
@@ -185,6 +223,7 @@ static int cfg_fclose(FILE *f) {
 /* ------------------------------------------------------------------ config */
 static void clamp_settings(void) {
   if (s_style < 0 || s_style >= NXDP_STYLE_COUNT) s_style = DEF_STYLE;
+  if (s_trail_mode < 0 || s_trail_mode >= TRAIL_COUNT) s_trail_mode = DEF_TRAIL_MODE;
   if (s_dot_size      < 0.40f) s_dot_size      = 0.40f;
   if (s_dot_size      > 2.00f) s_dot_size      = 2.00f;
   if (s_dot_alpha     < 0.15f) s_dot_alpha     = 0.15f;
@@ -203,6 +242,7 @@ static void clamp_settings(void) {
 
 static void reset_defaults(void) {
   s_style         = DEF_STYLE;
+  s_trail_mode    = DEF_TRAIL_MODE;
   s_dot_size      = DEF_DOT_SIZE;
   s_dot_alpha     = DEF_DOT_ALPHA;
   s_left_rgb      = DEF_LEFT_RGB;
@@ -243,6 +283,21 @@ static int parse_style(const char *s) {
   return -1;
 }
 
+static int parse_trail(const char *s) {
+  while (*s == ' ' || *s == '\t') s++;
+  char tmp[16];
+  size_t i = 0;
+  while (s[i] && s[i] != '\r' && s[i] != '\n' && s[i] != ' ' && i < sizeof(tmp) - 1) {
+    tmp[i] = (char)toupper((unsigned char)s[i]);
+    i++;
+  }
+  tmp[i] = '\0';
+  for (int k = 0; k < TRAIL_COUNT; k++) {
+    if (!strcmp(tmp, kTrailNames[k])) return k;
+  }
+  return -1;
+}
+
 void nxdp_save_settings(void) {
   if (!s_ready || !s_cfg.data_dir) return;
   char path[512];
@@ -253,7 +308,9 @@ void nxdp_save_settings(void) {
 
   fprintf(f, "# AstroDX NX Pad+ configuration (editable or press '-' in-game)\n");
   fprintf(f, "# style: dot | ring | cross | diamond\n");
+  fprintf(f, "# trail: off | short | medium | long\n");
   fprintf(f, "style=%s\n",          kStyleNames[s_style]);
+  fprintf(f, "trail=%s\n",          kTrailNames[s_trail_mode]);
   fprintf(f, "dot_size=%.2f\n",     s_dot_size);
   fprintf(f, "dot_alpha=%.2f\n",    s_dot_alpha);
   fprintf(f, "left_color=#%06X\n",  (unsigned)s_left_rgb);
@@ -265,8 +322,8 @@ void nxdp_save_settings(void) {
   cfg_fclose(f);
 
   s_settings_dirty = 0;
-  logf_("nxdp: saved gamepad.cfg (style=%s size=%.2f alpha=%.2f R=%.3f)\n",
-        kStyleNames[s_style], s_dot_size, s_dot_alpha, s_ring_radius);
+  logf_("nxdp: saved gamepad.cfg (style=%s trail=%s size=%.2f alpha=%.2f R=%.3f)\n",
+        kStyleNames[s_style], kTrailNames[s_trail_mode], s_dot_size, s_dot_alpha, s_ring_radius);
 }
 
 static void settings_load(void) {
@@ -296,6 +353,9 @@ static void settings_load(void) {
     if (!strncmp(k, "style", 5)) {
       int st = parse_style(v);
       if (st >= 0) s_style = st;
+    } else if (!strncmp(k, "trail", 5)) {
+      int tm = parse_trail(v);
+      if (tm >= 0) s_trail_mode = tm;
     } else if (!strncmp(k, "dot_size", 8)      && sscanf(v, "%f", &fv) == 1) s_dot_size      = fv;
     else if   (!strncmp(k, "dot_alpha", 9)     && sscanf(v, "%f", &fv) == 1) s_dot_alpha     = fv;
     else if   (!strncmp(k, "left_color", 10)   && parse_hex_rgb(v, &cv))     s_left_rgb      = cv;
@@ -389,6 +449,9 @@ void nxdp_init(const NxdpConfig *cfg) {
   s_side_active[LEFT] = s_side_active[RIGHT] = 0;
   s_side_alpha[LEFT]  = s_side_alpha[RIGHT]  = 0.0f;
   s_side_tick[LEFT]   = s_side_tick[RIGHT]   = armGetSystemTick();
+  s_trail_n[LEFT]     = s_trail_n[RIGHT]     = 0;
+  s_dump_status   = 0;
+  s_toast_ok      = 0;
   s_menu_open     = 0;
   s_menu_sel      = 0;
   s_block_back_held = 0;
@@ -481,11 +544,26 @@ static void do_touch(void) {
     if (s_touch_active[k]) { s_touch_seen_frame = 1; break; }
 }
 
+static void trigger_snapshot_dump(int show_toast) {
+  int ok = debugLogDumpFlight("snapshot.log");
+  u64 now = armGetSystemTick();
+  s_dump_status = ok ? 1 : -1;
+  s_dump_tick   = now;
+  if (show_toast) {
+    s_toast_ok   = ok ? 1 : -1;
+    s_toast_tick = now;
+  }
+}
+
 /* ----------------------------------------------------- overlay menu input */
 static void menu_adjust(int item, int step) {
   switch (item) {
     case MENU_STYLE:
       s_style = (s_style + step + NXDP_STYLE_COUNT) % NXDP_STYLE_COUNT;
+      break;
+    case MENU_TRAIL:
+      s_trail_mode = (s_trail_mode + step + TRAIL_COUNT) % TRAIL_COUNT;
+      if (s_trail_mode == TRAIL_OFF) s_trail_n[LEFT] = s_trail_n[RIGHT] = 0;
       break;
     case MENU_SIZE:
       s_dot_size += (float)step * 0.05f;
@@ -513,6 +591,9 @@ static void menu_adjust(int item, int step) {
       else if (s_idle_hide_sec <= 0.51f && step < 0) s_idle_hide_sec = 0.0f;
       else s_idle_hide_sec += (float)step * 0.5f;
       break;
+    case MENU_DUMP_LOG:
+      trigger_snapshot_dump(0);
+      return;
     case MENU_RESET:
       reset_defaults();
       break;
@@ -550,11 +631,13 @@ static void update_menu(u64 held, u64 pressed) {
   int dh = 0;
   if ((pressed & HidNpadButton_Left)  || (rep_h && (held & HidNpadButton_Left)))  dh = -1;
   if ((pressed & HidNpadButton_Right) || (rep_h && (held & HidNpadButton_Right))) dh = +1;
-  if (dh && s_menu_sel != MENU_RESET) menu_adjust(s_menu_sel, dh);
+  if (dh && s_menu_sel != MENU_RESET && s_menu_sel != MENU_DUMP_LOG)
+    menu_adjust(s_menu_sel, dh);
 
-  /* A button triggers Reset or cycles forward on Style/Colors */
+  /* A button triggers Dump Log / Reset or cycles forward on Style/Trail/Colors */
   if (pressed & HidNpadButton_A) {
-    if (s_menu_sel == MENU_RESET || s_menu_sel == MENU_STYLE ||
+    if (s_menu_sel == MENU_DUMP_LOG || s_menu_sel == MENU_RESET ||
+        s_menu_sel == MENU_STYLE || s_menu_sel == MENU_TRAIL ||
         s_menu_sel == MENU_LEFT_COLOR || s_menu_sel == MENU_RIGHT_COLOR) {
       menu_adjust(s_menu_sel, +1);
     }
@@ -615,6 +698,14 @@ void nxdp_update(void) {
   do_touch();
 
 #if PHI_VIRTUAL_CURSOR
+  /* Global L3 + R3 hotkey: snapshot 512 KB flight recorder to snapshot.log */
+  {
+    const u64 l3r3 = HidNpadButton_StickL | HidNpadButton_StickR;
+    if ((held & l3r3) == l3r3 && (pressed & l3r3)) {
+      trigger_snapshot_dump(1);
+    }
+  }
+
   /* Toggle quick-settings overlay with '-' (Minus), or close with 'B' */
   if (pressed & HidNpadButton_Minus) {
     s_menu_open = !s_menu_open;
@@ -624,6 +715,7 @@ void nxdp_update(void) {
         s_side_active[c] = 1;
         s_side_alpha[c]  = 1.0f;
         s_side_tick[c]   = now;
+        s_trail_n[c]     = 0;
       }
     } else {
       nxdp_save_settings();
@@ -632,6 +724,7 @@ void nxdp_update(void) {
         s_side_active[c] = 0;
         s_side_alpha[c]  = 0.0f;
         s_side_tick[c]   = now;
+        s_trail_n[c]     = 0;
       }
     }
   } else if (s_menu_open && (pressed & HidNpadButton_B)) {
@@ -642,6 +735,7 @@ void nxdp_update(void) {
       s_side_active[c] = 0;
       s_side_alpha[c]  = 0.0f;
       s_side_tick[c]   = now;
+      s_trail_n[c]     = 0;
     }
   }
 
@@ -683,6 +777,7 @@ void nxdp_update(void) {
         s_side_active[c] = 0;
         s_side_alpha[c]  = 0.0f;
       } else if (used) {
+        if (!s_side_active[c]) s_trail_n[c] = 0;
         s_side_active[c] = 1;
         s_side_alpha[c]  = 1.0f;
         s_side_tick[c]   = now;
@@ -718,8 +813,43 @@ void nxdp_update(void) {
     }
   }
 
+  /* Update per-side ADOFAI trail history */
+  const int max_t = kTrailLen[s_trail_mode];
+  for (int c = 0; c < 2; c++) {
+    if (max_t <= 0 || !s_side_active[c] || s_side_alpha[c] <= 0.01f) {
+      s_trail_n[c] = 0;
+    } else {
+      int n = s_trail_n[c];
+      if (n >= max_t) n = max_t - 1;
+      for (int i = n; i > 0; i--) {
+        s_trail_x[c][i] = s_trail_x[c][i - 1];
+        s_trail_y[c][i] = s_trail_y[c][i - 1];
+      }
+      s_trail_x[c][0] = draw_cx[c];
+      s_trail_y[c][0] = draw_cy[c];
+      s_trail_n[c] = n + 1;
+    }
+  }
+
+  /* Expire dump status / compute toast alpha */
+  if (s_dump_status != 0) {
+    double dt = (double)armTicksToNs(now - s_dump_tick) * 1e-9;
+    if (dt >= 2.5) s_dump_status = 0;
+  }
+  float toast_alpha = 0.0f;
+  if (s_toast_ok != 0) {
+    double dt = (double)armTicksToNs(now - s_toast_tick) * 1e-9;
+    if (dt >= TOAST_SHOW_SEC + TOAST_FADE_SEC) {
+      s_toast_ok = 0;
+    } else if (dt > TOAST_SHOW_SEC) {
+      toast_alpha = (float)(1.0 - (dt - TOAST_SHOW_SEC) / TOAST_FADE_SEC);
+    } else {
+      toast_alpha = 1.0f;
+    }
+  }
+
   /* Publish thread-safe snapshot for GL render thread */
-  const int vis = (s_menu_open ||
+  const int vis = (s_menu_open || toast_alpha > 0.01f ||
                    (s_side_active[LEFT]  && s_side_alpha[LEFT]  > 0.01f) ||
                    (s_side_active[RIGHT] && s_side_alpha[RIGHT] > 0.01f)) ? 1 : 0;
   mutexLock(&s_snap_lock);
@@ -732,6 +862,17 @@ void nxdp_update(void) {
   s_snap.cy[RIGHT]         = draw_cy[RIGHT];
   s_snap.tap[LEFT]         = s_tap_now[LEFT];
   s_snap.tap[RIGHT]        = s_tap_now[RIGHT];
+  s_snap.trail_mode        = s_trail_mode;
+  s_snap.trail_n[LEFT]     = s_trail_n[LEFT];
+  s_snap.trail_n[RIGHT]    = s_trail_n[RIGHT];
+  if (s_trail_n[LEFT] > 0) {
+    memcpy(s_snap.trail_x[LEFT], s_trail_x[LEFT], (size_t)s_trail_n[LEFT] * sizeof(float));
+    memcpy(s_snap.trail_y[LEFT], s_trail_y[LEFT], (size_t)s_trail_n[LEFT] * sizeof(float));
+  }
+  if (s_trail_n[RIGHT] > 0) {
+    memcpy(s_snap.trail_x[RIGHT], s_trail_x[RIGHT], (size_t)s_trail_n[RIGHT] * sizeof(float));
+    memcpy(s_snap.trail_y[RIGHT], s_trail_y[RIGHT], (size_t)s_trail_n[RIGHT] * sizeof(float));
+  }
   s_snap.menu_open         = s_menu_open;
   s_snap.menu_sel          = s_menu_sel;
   s_snap.style             = s_style;
@@ -743,6 +884,9 @@ void nxdp_update(void) {
   s_snap.ring_y_off        = s_ring_y_off;
   s_snap.deadzone          = s_deadzone;
   s_snap.idle_hide_sec     = s_idle_hide_sec;
+  s_snap.dump_status       = s_dump_status;
+  s_snap.toast_ok          = s_toast_ok;
+  s_snap.toast_alpha       = toast_alpha;
   __atomic_store_n(&s_snap_visible, vis, __ATOMIC_RELEASE);
   mutexUnlock(&s_snap_lock);
 #endif /* PHI_VIRTUAL_CURSOR */
@@ -831,7 +975,7 @@ static const HudGlyph *find_hud_glyph(uint32_t cp) {
  * GLES2 overlay renderer (dots + calibration ring + quick-settings HUD)
  * ========================================================================== */
 static GLuint s_prog = 0;
-static GLint  s_u_screen, s_u_colour, s_u_tex, s_u_use_tex;
+static GLint  s_u_screen, s_u_colour, s_u_tex, s_u_use_tex, s_u_use_va;
 static GLuint s_font_tex = 0;
 static int    s_gl_failed = 0;
 
@@ -877,21 +1021,28 @@ static int gl_init(void) {
   static const char *vs =
     "attribute vec2 aPos;\n"
     "attribute vec2 aUV;\n"
+    "attribute float aAlpha;\n"
     "varying vec2 vUV;\n"
+    "varying float vAlpha;\n"
     "uniform vec2 uScreen;\n"
     "void main() {\n"
     "  vUV = aUV;\n"
+    "  vAlpha = aAlpha;\n"
     "  gl_Position = vec4((aPos.x/uScreen.x)*2.0-1.0, 1.0-(aPos.y/uScreen.y)*2.0, 0.0, 1.0);\n"
     "}\n";
   static const char *fs =
     "precision mediump float;\n"
     "varying vec2 vUV;\n"
+    "varying float vAlpha;\n"
     "uniform vec4 uColour;\n"
     "uniform sampler2D uTex;\n"
     "uniform float uUseTex;\n"
+    "uniform float uUseVertAlpha;\n"
     "void main() {\n"
-    "  if (uUseTex > 0.5) gl_FragColor = texture2D(uTex, vUV) * uColour;\n"
-    "  else               gl_FragColor = uColour;\n"
+    "  vec4 c = uColour;\n"
+    "  if (uUseTex > 0.5) c = texture2D(uTex, vUV) * c;\n"
+    "  if (uUseVertAlpha > 0.5) c.a *= vAlpha;\n"
+    "  gl_FragColor = c;\n"
     "}\n";
 
   GLuint v = mkshader(GL_VERTEX_SHADER, vs), f = mkshader(GL_FRAGMENT_SHADER, fs);
@@ -902,6 +1053,7 @@ static int gl_init(void) {
   glAttachShader(p, f);
   glBindAttribLocation(p, 0, "aPos");
   glBindAttribLocation(p, 1, "aUV");
+  glBindAttribLocation(p, 2, "aAlpha");
   glLinkProgram(p);
   glDeleteShader(v);
   glDeleteShader(f);
@@ -915,6 +1067,7 @@ static int gl_init(void) {
   s_u_colour  = glGetUniformLocation(p, "uColour");
   s_u_tex     = glGetUniformLocation(p, "uTex");
   s_u_use_tex = glGetUniformLocation(p, "uUseTex");
+  s_u_use_va  = glGetUniformLocation(p, "uUseVertAlpha");
   init_font_atlas();
   return 1;
 }
@@ -1044,6 +1197,126 @@ static void draw_text(float x, float y, float scale, const char *str,
   }
 }
 
+static void draw_adofai_trail(const DrawSnap *sn, int side, float fade_alpha,
+                              uint32_t rgb_hex, int pressed, float ui_sc) {
+  if (sn->trail_mode == TRAIL_OFF) return;
+
+  const float r = (float)((rgb_hex >> 16) & 0xFFu) / 255.0f;
+  const float g = (float)((rgb_hex >>  8) & 0xFFu) / 255.0f;
+  const float b = (float)((rgb_hex      ) & 0xFFu) / 255.0f;
+
+  float alpha = sn->dot_alpha * fade_alpha;
+  if (pressed) {
+    alpha += 0.28f;
+    if (alpha > 1.0f) alpha = 1.0f;
+  }
+
+  const float base_r = 9.0f * ui_sc * sn->dot_size;
+  const float draw_r = pressed ? (base_r * 1.18f) : base_r;
+  const float cx     = sn->cx[side];
+  const float cy     = sn->cy[side];
+
+  /* Soft additive radial bloom around orb head (ADOFAI Fire & Ice glow) */
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+  draw_filled_circle(cx, cy, draw_r * 1.85f, r, g, b, alpha * 0.18f);
+  draw_filled_circle(cx, cy, draw_r * 1.30f, r, g, b, alpha * 0.26f);
+
+  const int n = sn->trail_n[side];
+  if (n >= 2) {
+    const float *px = sn->trail_x[side];
+    const float *py = sn->trail_y[side];
+
+    /* Check total movement length so a completely stationary orb skips the ribbon */
+    float total_len = 0.0f;
+    for (int i = 0; i < n - 1; i++) {
+      float dx = px[i] - px[i + 1];
+      float dy = py[i] - py[i + 1];
+      total_len += sqrtf(dx * dx + dy * dy);
+    }
+
+    if (total_len > 1.0f) {
+      float nx[TRAIL_MAX], ny[TRAIL_MAX];
+      float last_nx = 0.0f, last_ny = 1.0f;
+      for (int i = 0; i < n; i++) {
+        float tx, ty;
+        if (i == 0) {
+          tx = px[0] - px[1];
+          ty = py[0] - py[1];
+        } else if (i == n - 1) {
+          tx = px[n - 2] - px[n - 1];
+          ty = py[n - 2] - py[n - 1];
+        } else {
+          tx = px[i - 1] - px[i + 1];
+          ty = py[i - 1] - py[i + 1];
+        }
+        float len = sqrtf(tx * tx + ty * ty);
+        if (len > 0.001f) {
+          last_nx = -ty / len;
+          last_ny =  tx / len;
+        }
+        nx[i] = last_nx;
+        ny[i] = last_ny;
+      }
+
+      GLfloat pos_out[TRAIL_MAX * 4];
+      GLfloat alp_out[TRAIL_MAX * 2];
+      GLfloat pos_in[TRAIL_MAX * 4];
+      GLfloat alp_in[TRAIL_MAX * 2];
+      const float inv_nm1 = 1.0f / (float)(n - 1);
+
+      for (int i = 0; i < n; i++) {
+        float t = 1.0f - (float)i * inv_nm1;
+        if (t < 0.0f) t = 0.0f;
+        float hw_out = draw_r * 1.48f * powf(t, 0.72f);
+        float hw_in  = draw_r * 0.80f * powf(t, 0.90f);
+        float a_out  = powf(t, 1.55f);
+        float a_in   = powf(t, 1.20f);
+
+        pos_out[i * 4 + 0] = px[i] + nx[i] * hw_out;
+        pos_out[i * 4 + 1] = py[i] + ny[i] * hw_out;
+        pos_out[i * 4 + 2] = px[i] - nx[i] * hw_out;
+        pos_out[i * 4 + 3] = py[i] - ny[i] * hw_out;
+        alp_out[i * 2 + 0] = a_out;
+        alp_out[i * 2 + 1] = a_out;
+
+        pos_in[i * 4 + 0] = px[i] + nx[i] * hw_in;
+        pos_in[i * 4 + 1] = py[i] + ny[i] * hw_in;
+        pos_in[i * 4 + 2] = px[i] - nx[i] * hw_in;
+        pos_in[i * 4 + 3] = py[i] - ny[i] * hw_in;
+        alp_in[i * 2 + 0] = a_in;
+        alp_in[i * 2 + 1] = a_in;
+      }
+
+      glUniform1f(s_u_use_tex, 0.0f);
+      glUniform1f(s_u_use_va, 1.0f);
+      glDisableVertexAttribArray(1);
+      glEnableVertexAttribArray(2);
+
+      /* Pass 1: wide additive outer neon glow ribbon */
+      glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+      glUniform4f(s_u_colour, r, g, b, alpha * 0.42f);
+      glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, pos_out);
+      glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 0, alp_out);
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, n * 2);
+
+      /* Pass 2: bright tapered inner comet core ribbon */
+      glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+      const float cr = r * 0.76f + 0.24f;
+      const float cg = g * 0.76f + 0.24f;
+      const float cb = b * 0.76f + 0.24f;
+      glUniform4f(s_u_colour, cr, cg, cb, alpha * 0.80f);
+      glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, pos_in);
+      glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 0, alp_in);
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, n * 2);
+
+      glUniform1f(s_u_use_va, 0.0f);
+      glDisableVertexAttribArray(2);
+    }
+  }
+
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
 static void draw_pointer(const DrawSnap *sn, float cx, float cy, float fade_alpha,
                          uint32_t rgb_hex, int pressed, float ui_sc) {
   const float r = (float)((rgb_hex >> 16) & 0xFFu) / 255.0f;
@@ -1062,6 +1335,9 @@ static void draw_pointer(const DrawSnap *sn, float cx, float cy, float fade_alph
   if (sn->style == NXDP_STYLE_DOT) {
     draw_filled_circle(cx, cy, draw_r + ol_w, 0.0f, 0.0f, 0.0f, alpha * 0.72f);
     draw_filled_circle(cx, cy, draw_r,        r,    g,    b,    alpha);
+    if (sn->trail_mode != TRAIL_OFF) {
+      draw_filled_circle(cx, cy, draw_r * 0.44f, 1.0f, 1.0f, 1.0f, alpha * 0.34f);
+    }
   } else if (sn->style == NXDP_STYLE_RING) {
     float thick = (pressed ? 3.2f : 2.3f) * ui_sc * sn->dot_size;
     float outer = draw_r * 1.35f;
@@ -1099,12 +1375,28 @@ static void draw_pointer(const DrawSnap *sn, float cx, float cy, float fade_alph
   }
 }
 
+static void draw_toast(const DrawSnap *sn, float ui_sc) {
+  if (sn->toast_alpha <= 0.01f || sn->toast_ok == 0) return;
+  const float a  = sn->toast_alpha;
+  const float x0 = 20.0f * ui_sc;
+  const float y0 = 20.0f * ui_sc;
+  const float pw = 250.0f * ui_sc;
+  const float ph = 32.0f * ui_sc;
+  const int ok   = (sn->toast_ok > 0);
+  draw_rect(x0 - 2.0f * ui_sc, y0 - 2.0f * ui_sc, pw + 4.0f * ui_sc, ph + 4.0f * ui_sc,
+            ok ? 0.20f : 0.95f, ok ? 0.85f : 0.30f, ok ? 0.45f : 0.30f, 0.80f * a);
+  draw_rect(x0, y0, pw, ph, 0.06f, 0.09f, 0.13f, 0.90f * a);
+  draw_text(x0 + 12.0f * ui_sc, y0 + 6.0f * ui_sc, 1.05f * ui_sc,
+            ok ? "日志已保存: snapshot.log" : "日志保存失败",
+            ok ? 0.60f : 1.0f, ok ? 1.0f : 0.55f, ok ? 0.72f : 0.55f, a);
+}
+
 static void draw_menu_hud(const DrawSnap *sn, float ui_sc) {
   const float x0   = 20.0f * ui_sc;
-  const float y0   = 20.0f * ui_sc;
-  const float pw   = 338.0f * ui_sc;
-  const float rowh = 28.0f * ui_sc;
-  const float hdrh = 36.0f * ui_sc;
+  const float y0   = 18.0f * ui_sc;
+  const float pw   = 342.0f * ui_sc;
+  const float rowh = 26.0f * ui_sc;
+  const float hdrh = 34.0f * ui_sc;
   const float ftrh = 26.0f * ui_sc;
   const float ph   = hdrh + rowh * MENU_ITEM_COUNT + ftrh + 10.0f * ui_sc;
   const float ts   = 1.12f * ui_sc;
@@ -1115,12 +1407,12 @@ static void draw_menu_hud(const DrawSnap *sn, float ui_sc) {
   draw_rect(x0, y0, pw, ph, 0.06f, 0.08f, 0.13f, 0.89f);
   draw_rect(x0, y0, pw, hdrh, 0.10f, 0.16f, 0.28f, 0.95f);
 
-  draw_text(x0 + 14.0f * ui_sc, y0 + 8.0f * ui_sc, 1.20f * ui_sc, "AstroDX 手柄增强设置",
+  draw_text(x0 + 14.0f * ui_sc, y0 + 7.0f * ui_sc, 1.20f * ui_sc, "AstroDX 手柄增强设置",
             0.92f, 0.97f, 1.0f, 1.0f);
 
   static const char *kLabels[MENU_ITEM_COUNT] = {
-    "触点样式", "触点大小", "不透明度", "左点颜色", "右点颜色",
-    "判定环半径", "圆心纵偏", "摇杆死区", "自动隐藏", "恢复默认"
+    "触点样式", "拖尾效果", "触点大小", "不透明度", "左点颜色", "右点颜色",
+    "判定环半径", "圆心纵偏", "摇杆死区", "自动隐藏", "导出运行日志", "恢复默认"
   };
 
   for (int i = 0; i < MENU_ITEM_COUNT; i++) {
@@ -1134,16 +1426,22 @@ static void draw_menu_hud(const DrawSnap *sn, float ui_sc) {
     float tr = sel ? 1.0f : 0.84f;
     float tg = sel ? 1.0f : 0.88f;
     float tb = sel ? 1.0f : 0.94f;
-    draw_text(x0 + 14.0f * ui_sc, ry + 4.0f * ui_sc, ts, kLabels[i], tr, tg, tb, 1.0f);
+    draw_text(x0 + 14.0f * ui_sc, ry + 3.0f * ui_sc, ts, kLabels[i], tr, tg, tb, 1.0f);
 
     char val[48];
     val[0] = '\0';
     int show_swatch = 0;
     uint32_t sw_rgb = 0;
+    float vr = sel ? 1.0f : 0.76f;
+    float vg = sel ? 0.96f : 0.87f;
+    float vb = sel ? 0.56f : 0.96f;
 
     switch (i) {
       case MENU_STYLE:
         snprintf(val, sizeof val, "< %s >", kStyleZh[sn->style]);
+        break;
+      case MENU_TRAIL:
+        snprintf(val, sizeof val, "< %s >", kTrailZh[sn->trail_mode]);
         break;
       case MENU_SIZE:
         snprintf(val, sizeof val, "< %.2f >", sn->dot_size);
@@ -1178,21 +1476,31 @@ static void draw_menu_hud(const DrawSnap *sn, float ui_sc) {
         if (sn->idle_hide_sec <= 0.05f) snprintf(val, sizeof val, "< 关闭 >");
         else                            snprintf(val, sizeof val, "< %.1f秒 >", sn->idle_hide_sec);
         break;
+      case MENU_DUMP_LOG:
+        if (sn->dump_status > 0) {
+          snprintf(val, sizeof val, "[已保存!]");
+          vr = 0.45f; vg = 1.0f; vb = 0.62f;
+        } else if (sn->dump_status < 0) {
+          snprintf(val, sizeof val, "[保存失败]");
+          vr = 1.0f; vg = 0.45f; vb = 0.45f;
+        } else {
+          snprintf(val, sizeof val, "[按 A 保存]");
+        }
+        break;
       case MENU_RESET:
         snprintf(val, sizeof val, "[按 A 重置]");
         break;
     }
 
-    float vx = x0 + 188.0f * ui_sc;
+    float vx = x0 + 190.0f * ui_sc;
     if (show_swatch) {
       float sr = (float)((sw_rgb >> 16) & 0xFFu) / 255.0f;
       float sg = (float)((sw_rgb >>  8) & 0xFFu) / 255.0f;
       float sb = (float)((sw_rgb      ) & 0xFFu) / 255.0f;
-      draw_rect(vx - 24.0f * ui_sc, ry + 6.0f * ui_sc, 16.0f * ui_sc, 14.0f * ui_sc, 1,1,1, 0.85f);
-      draw_rect(vx - 22.0f * ui_sc, ry + 8.0f * ui_sc, 12.0f * ui_sc, 10.0f * ui_sc, sr,sg,sb, 1.0f);
+      draw_rect(vx - 24.0f * ui_sc, ry + 5.0f * ui_sc, 16.0f * ui_sc, 14.0f * ui_sc, 1,1,1, 0.85f);
+      draw_rect(vx - 22.0f * ui_sc, ry + 7.0f * ui_sc, 12.0f * ui_sc, 10.0f * ui_sc, sr,sg,sb, 1.0f);
     }
-    draw_text(vx, ry + 4.0f * ui_sc, ts, val,
-              sel ? 1.0f : 0.76f, sel ? 0.96f : 0.87f, sel ? 0.56f : 0.96f, 1.0f);
+    draw_text(vx, ry + 3.0f * ui_sc, ts, val, vr, vg, vb, 1.0f);
   }
 
   float fy = y0 + hdrh + 8.0f * ui_sc + (float)MENU_ITEM_COUNT * rowh;
@@ -1212,9 +1520,10 @@ void nxdp_draw(void) {
   if (!gl_init()) return;
 
   /* Save every GLES2 state we touch */
-  AttribState a0, a1;
+  AttribState a0, a1, a2;
   attrib_save(0, &a0);
   attrib_save(1, &a1);
+  attrib_save(2, &a2);
 
   GLint prev_prog = 0, prev_buf = 0, prev_active = 0, prev_tex0 = 0;
   GLint bs_rgb = 0, bd_rgb = 0, bs_a = 0, bd_a = 0;
@@ -1241,6 +1550,8 @@ void nxdp_draw(void) {
   glUseProgram(s_prog);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
   glEnableVertexAttribArray(0);
+  glDisableVertexAttribArray(2);
+  glUniform1f(s_u_use_va, 0.0f);
   if (s_font_tex) glBindTexture(GL_TEXTURE_2D, s_font_tex);
 
   GLint prev_vp[4] = { 0, 0, 0, 0 };
@@ -1263,7 +1574,13 @@ void nxdp_draw(void) {
     draw_rect(cx0 - 1.0f * ui_sc, cy0 - 8.0f * ui_sc, 2.0f * ui_sc, 16.0f * ui_sc, 1,1,1, 0.45f);
   }
 
-  /* Draw each virtual touch indicator independently when active */
+  /* Draw ADOFAI glowing trails behind active indicators, then indicators on top */
+  if (sn.side_alpha[LEFT] > 0.01f) {
+    draw_adofai_trail(&sn, LEFT, sn.side_alpha[LEFT], sn.left_rgb, sn.tap[LEFT], ui_sc);
+  }
+  if (sn.side_alpha[RIGHT] > 0.01f) {
+    draw_adofai_trail(&sn, RIGHT, sn.side_alpha[RIGHT], sn.right_rgb, sn.tap[RIGHT], ui_sc);
+  }
   if (sn.side_alpha[LEFT] > 0.01f) {
     draw_pointer(&sn, sn.cx[LEFT], sn.cy[LEFT], sn.side_alpha[LEFT],
                  sn.left_rgb, sn.tap[LEFT], ui_sc);
@@ -1273,9 +1590,11 @@ void nxdp_draw(void) {
                  sn.right_rgb, sn.tap[RIGHT], ui_sc);
   }
 
-  /* Draw quick-settings HUD panel on top */
+  /* Draw quick-settings HUD panel (or floating L3+R3 toast when menu closed) */
   if (sn.menu_open) {
     draw_menu_hud(&sn, ui_sc);
+  } else if (sn.toast_alpha > 0.01f) {
+    draw_toast(&sn, ui_sc);
   }
 
   /* Restore all GLES2 state */
@@ -1284,6 +1603,7 @@ void nxdp_draw(void) {
   glActiveTexture((GLenum)prev_active);
   attrib_restore(0, &a0);
   attrib_restore(1, &a1);
+  attrib_restore(2, &a2);
   glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prev_buf);
   glUseProgram((GLuint)prev_prog);
   glBlendFuncSeparate((GLenum)bs_rgb, (GLenum)bd_rgb, (GLenum)bs_a, (GLenum)bd_a);
