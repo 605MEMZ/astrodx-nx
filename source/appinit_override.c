@@ -73,7 +73,14 @@ void __appInit(void)
     Result r_sm, r_applet, r_hid, r_time, r_fs, r_mount;
 
     r_sm = smInitialize();
-    (void)hosversionGet();
+    if (hosversionGet() == 0) {
+        if (R_SUCCEEDED(setsysInitialize())) {
+            SetSysFirmwareVersion fw;
+            if (R_SUCCEEDED(setsysGetFirmwareVersion(&fw)))
+                hosversionSet(MAKEHOSVERSION(fw.major, fw.minor, fw.micro));
+            setsysExit();
+        }
+    }
     r_applet = appletInitialize();
     r_hid = hidInitialize();
     r_time = timeInitialize();

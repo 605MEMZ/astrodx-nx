@@ -415,6 +415,11 @@ int pthread_cond_wait_fake(pthread_cond_t **cnd, pthread_mutex_t **mtx) {
   diag_wait_enter(DIAG_W_COND, c);
   uint64_t *hopp = condhop_for(c);             /* round 65: adaptive re-poll */
   uint64_t hop = hopp ? *hopp : PHI_FUTEX_HOP_MIN;
+  {
+    extern volatile int g_applet_suspended;
+    if (__atomic_load_n(&g_applet_suspended, __ATOMIC_ACQUIRE))
+      hop = 50000000ULL;                       /* 50ms quiet sleep on HOME/Album */
+  }
   struct timespec cap;
   clock_gettime(CLOCK_MONOTONIC, &cap);
   cap.tv_sec  += (cap.tv_nsec + (long)hop) / 1000000000L;
@@ -1214,6 +1219,15 @@ static EGLBoolean egl_SwapBuffers_log(EGLDisplay d, EGLSurface s) {
                                  * present, so a hang inside it is visible */
   g_swap_enter_tick = armGetSystemTick();
   EGLBoolean r = eglSwapBuffers(d, s);
+  {
+    extern volatile int g_applet_suspended;
+    if (__atomic_load_n(&g_applet_suspended, __ATOMIC_ACQUIRE)) {
+      typedef void (*fn_glfinish_t)(void);
+      static fn_glfinish_t pglFinishSusp = NULL;
+      if (!pglFinishSusp) pglFinishSusp = (fn_glfinish_t)eglGetProcAddress("glFinish");
+      if (pglFinishSusp) pglFinishSusp();
+    }
+  }
   g_swap_enter_tick = 0;
   if (trace) {
     debugPrintf("[gfx] swap #%lu eglSwapBuffers returned %d (err=0x%x)\n",

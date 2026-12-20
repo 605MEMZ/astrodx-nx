@@ -1462,31 +1462,41 @@ static void nx_boot_il2cpp_hacks(void) {
  * real Android thread. */
 #define NX_ENGINE_STACK_BYTES (8u * 1024 * 1024)
 static volatile int g_engine_done      = 0;
-static volatile int g_applet_suspended = 0;
+volatile int        g_applet_suspended = 0;
 static AppletHookCookie g_applet_hook;
 
 extern void nxdp_save_settings(void);
+extern volatile u64 g_swap_enter_tick;
 
 static void on_applet_hook(AppletHookType hook, void *param)
 {
   (void)param;
   extern void *fake_env, *fake_unityplayer_thiz;
 
+  AppletFocusState fs = appletGetFocusState();
+  int was_susp = __atomic_load_n(&g_applet_suspended, __ATOMIC_ACQUIRE);
+  debugPrintf("[applet] hook=%d focus=%d susp=%d\n", (int)hook, (int)fs, was_susp);
+
   if (hook == AppletHookType_OnFocusState) {
-    AppletFocusState fs = appletGetFocusState();
     if (fs != AppletFocusState_InFocus) {
-      if (!__atomic_load_n(&g_applet_suspended, __ATOMIC_ACQUIRE)) {
+      if (!was_susp) {
         __atomic_store_n(&g_applet_suspended, 1, __ATOMIC_RELEASE);
         diag_set_suspended(1);
         opensles_set_suspended(1);
+        /* Wait for any in-flight eglSwapBuffers on UnityGfxDeviceWorker to
+         * finish + drain queued Tegra GPU commands and audout before Album
+         * or another applet initializes nvdrv/vi. */
+        for (int i = 0; i < 60 && __atomic_load_n(&g_swap_enter_tick, __ATOMIC_ACQUIRE) != 0; i++)
+          svcSleepThread(5000000ULL);
+        svcSleepThread(60000000ULL);
         unity_prefs_sync();
         nxdp_save_settings();
         if (Unity_nativeFocusChanged && fake_env && fake_unityplayer_thiz)
           Unity_nativeFocusChanged(fake_env, fake_unityplayer_thiz, 0);
-        debugPrintf("[applet] focus lost (state=%d) -> suspended vsync/audio/watchdog\n", (int)fs);
+        debugPrintf("[applet] focus lost (state=%d) -> quiesced GPU/audio/vsync/watchdog\n", (int)fs);
       }
     } else {
-      if (__atomic_load_n(&g_applet_suspended, __ATOMIC_ACQUIRE)) {
+      if (was_susp) {
         opensles_set_suspended(0);
         diag_set_suspended(0);
         __atomic_store_n(&g_applet_suspended, 0, __ATOMIC_RELEASE);
@@ -1496,7 +1506,7 @@ static void on_applet_hook(AppletHookType hook, void *param)
       }
     }
   } else if (hook == AppletHookType_OnResume) {
-    if (__atomic_load_n(&g_applet_suspended, __ATOMIC_ACQUIRE)) {
+    if (was_susp) {
       opensles_set_suspended(0);
       diag_set_suspended(0);
       __atomic_store_n(&g_applet_suspended, 0, __ATOMIC_RELEASE);
@@ -1590,10 +1600,20 @@ static void nx_engine_thread(void *arg)
    * catch the first-present hang and dump the thread blocked in eglSwapBuffers. */
   diag_watchdog_start();
 
-  /* Receive OnFocusState notifications BEFORE Horizon suspends the process on
-   * HOME / Sleep / Album so we cleanly stop vsync, audio, GPU submits, and the
-   * stall watchdog instead of colliding with Horizon am/nvdrv during suspend. */
-  appletSetFocusHandlingMode(AppletFocusHandlingMode_SuspendHomeSleepNotify);
+  /* Use NoSuspend (inval0=1, inval1=1, inval2=0) so Horizon actually delivers
+   * OnFocusState(Background) when HOME is pressed instead of abruptly freezing
+   * UnityGfxDeviceWorker mid-eglSwapBuffers/nvdrv. In on_applet_hook we cleanly
+   * finish GPU work, stop audout/vsync/watchdog, and put threads to 50ms sleep. */
+  {
+    u32 hv = hosversionGet();
+    const char *ldr = envGetLoaderInfo();
+    Result fhm_rc = appletSetFocusHandlingMode(AppletFocusHandlingMode_NoSuspend);
+    debugPrintf("[applet] hos=%u.%u.%u ams=%d type=%d focus=%d fhm_nosuspend=0x%x loader='%s'\n",
+                (unsigned)HOSVER_MAJOR(hv), (unsigned)HOSVER_MINOR(hv), (unsigned)HOSVER_MICRO(hv),
+                hosversionIsAtmosphere() ? 1 : 0,
+                (int)appletGetAppletType(), (int)appletGetFocusState(),
+                (unsigned)fhm_rc, ldr ? ldr : "(null)");
+  }
   appletHook(&g_applet_hook, on_applet_hook, NULL);
 
   int frame = 0;

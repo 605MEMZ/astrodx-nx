@@ -378,6 +378,11 @@ static long futex_impl(volatile int32_t *uaddr, int op, int val, const struct ti
           uint32_t g = futex_gen[h];
           diag_futex_spin(uaddr); fxown_spin(uaddr);
           u64 this_hop = hop;
+          {
+            extern volatile int g_applet_suspended;
+            if (__atomic_load_n(&g_applet_suspended, __ATOMIC_ACQUIRE))
+              this_hop = 50000000ULL;
+          }
           if (waited + this_hop > ns) this_hop = ns - waited;
           condvarWaitTimeout(&futex_cond[h], &futex_lock[h], this_hop);
           if (*uaddr != val) break;            /* satisfied */
@@ -400,7 +405,13 @@ static long futex_impl(volatile int32_t *uaddr, int op, int val, const struct ti
       for (;;) {
         uint32_t g = futex_gen[h];
         diag_futex_spin(uaddr); fxown_spin(uaddr);
-        condvarWaitTimeout(&futex_cond[h], &futex_lock[h], hop);
+        u64 wait_hop = hop;
+        {
+          extern volatile int g_applet_suspended;
+          if (__atomic_load_n(&g_applet_suspended, __ATOMIC_ACQUIRE))
+            wait_hop = 50000000ULL;
+        }
+        condvarWaitTimeout(&futex_cond[h], &futex_lock[h], wait_hop);
         if (*uaddr != val) break;           /* value changed -> done */
         if (futex_gen[h] != g) break;       /* a wake raced us -> re-check */
         if (hop < PHI_FUTEX_HOP_MAX) hop <<= 2;   /* round 70: up to the ceiling */

@@ -657,14 +657,33 @@ static uint8_t       *g_audout_mem = NULL;
 
 static void audout_thread_fn(void *arg) {
   (void)arg;
+  int hw_stopped = 0;
   for (int i = 0; i < NX_AUDOUT_NBUFS; i++) {
     audio_callback(NULL, (Uint8 *)g_audout_bufs[i].buffer, (int)NX_AUDOUT_BYTES);
     audoutAppendAudioOutBuffer(&g_audout_bufs[i]);
   }
   while (g_audout_run) {
     if (__atomic_load_n(&g_audout_paused, __ATOMIC_ACQUIRE)) {
-      svcSleepThread(25000000ULL);
+      if (!hw_stopped) {
+        audoutStopAudioOut();
+        hw_stopped = 1;
+      }
+      svcSleepThread(50000000ULL);
       continue;
+    }
+    if (hw_stopped) {
+      audoutStartAudioOut();
+      hw_stopped = 0;
+      AudioOutBuffer *rel = NULL;
+      u32 cnt = 0;
+      while (R_SUCCEEDED(audoutGetReleasedAudioOutBuffer(&rel, &cnt)) && cnt > 0) {}
+      for (int i = 0; i < NX_AUDOUT_NBUFS; i++) {
+        bool in_q = false;
+        if (R_FAILED(audoutContainsAudioOutBuffer(&g_audout_bufs[i], &in_q)) || !in_q) {
+          memset(g_audout_bufs[i].buffer, 0, NX_AUDOUT_BYTES);
+          audoutAppendAudioOutBuffer(&g_audout_bufs[i]);
+        }
+      }
     }
     AudioOutBuffer *rel = NULL;
     u32 cnt = 0;
@@ -681,10 +700,9 @@ static void audout_thread_fn(void *arg) {
     Result rc = audoutWaitPlayFinish(&rel, &cnt, 50000000ULL);
     if (R_SUCCEEDED(rc) && cnt > 0 && rel) {
       if (__atomic_load_n(&g_audout_paused, __ATOMIC_ACQUIRE)) {
-        memset(rel->buffer, 0, NX_AUDOUT_BYTES);
-      } else {
-        audio_callback(NULL, (Uint8 *)rel->buffer, (int)NX_AUDOUT_BYTES);
+        continue;
       }
+      audio_callback(NULL, (Uint8 *)rel->buffer, (int)NX_AUDOUT_BYTES);
       audoutAppendAudioOutBuffer(rel);
     }
   }
