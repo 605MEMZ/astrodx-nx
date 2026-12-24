@@ -305,10 +305,11 @@ static size_t g_gpu_live, g_gpu_peak; static unsigned long g_gpu_n, g_gpu_freed;
  * mmap arena and so_load's temp buffers on Unity 6.3. Start at 256 MB;
  * allocations beyond this fall back to plain memalign (see GPUA_MIN), so
  * a smaller arena costs fragmentation resistance, not correctness. */
-#define GPUA_BYTES  ((size_t)768 * 1024 * 1024)   /* contiguous GPU region:
-   Unity 6.3 / AstroDX 2.2 allocates 64-85 MB 4096x4096 note skin texture atlases.
-   768 MB contiguous inside the ~2.4 GB newlib heap absorbs them cleanly without
-   fragmenting newlib; gpua_init still steps down in 64 MB increments if tight. */
+#define GPUA_BYTES  ((size_t)512 * 1024 * 1024)   /* dedicated contiguous GPU arena:
+   exclusively for Mesa nouveau_bo_new GPU buffers (oc_pool and mmap_fallback
+   bypass gpua via nx_plain_memalign). Observed live GPU usage across 4K note
+   atlases + 1080p PV + UI FBOs is ~120 MB, so 512 MB gives >4x headroom while
+   leaving >1.2 GB free in plain newlib; gpua_init steps down in 64 MB steps. */
 #define GPUA_MIN    (64u * 1024)                   /* below this, use newlib */
 static uint8_t  *gpua_base;
 static size_t    gpua_pages;
@@ -414,7 +415,7 @@ static void *nx_memalign_inner(size_t al, size_t sz) {
   void *p = __real_memalign(al ? al : 8, sz + 8); can_track(p, sz); return p;
 #else
   void *p = NULL;
-  if (al >= 0x1000 && sz >= GPUA_MIN) p = gpua_alloc(sz);   /* dedicated GPU arena */
+  if (al == GPUA_PAGE && sz >= GPUA_MIN) p = gpua_alloc(sz);   /* dedicated GPU arena */
   if (!p) p = __real_memalign(al ? al : 8, sz);
   if (al >= 0x1000) {                       /* nouveau_bo_new signature */
     if (!p) {
@@ -453,6 +454,22 @@ void *__wrap_memalign(size_t al, size_t sz) {
   void *r = nx_memalign_inner(al, sz);
   NX_ALLOC_LEAVE();
   return r;
+}
+
+/* GC-safe plain-newlib allocator for internal loader pools (oc_pool,
+ * mmap_fallback, fallback mmap_arena) that MUST NOT carve out of the dedicated
+ * GPU arena or inflate g_gpu_live accounting. */
+void *nx_plain_memalign(size_t al, size_t sz) {
+  NX_ALLOC_ENTER();
+  void *r = __real_memalign(al ? al : 8, sz);
+  NX_ALLOC_LEAVE();
+  return r;
+}
+void nx_plain_free(void *p) {
+  if (!p) return;
+  NX_ALLOC_ENTER();
+  __real_free(p);
+  NX_ALLOC_LEAVE();
 }
 static void *nx_calloc_inner(size_t n, size_t s) {
 #if CANARY_ENABLE

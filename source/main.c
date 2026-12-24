@@ -594,6 +594,7 @@ static void  *g_oc_extra_win[OC_MAX_EXTRA_WIN];   /* OC windows 2..12 */
 static size_t g_oc_extra_sz[OC_MAX_EXTRA_WIN];
 static int    g_oc_extra_n      = 0;
 extern int oc_arena_add_window(void *window, size_t window_bytes);
+extern void *nx_plain_memalign(size_t al, size_t sz);
 static void *oc_find_stack_window(size_t want, size_t *out_size) {
   *out_size = 0;
   g_oc_extra_n = 0;
@@ -2461,11 +2462,11 @@ int main(int argc, char *argv[]) {
        * OC_POOL_MIN_BYTES, so raising the constant can only ever help. */
       size_t pool_sz = OC_POOL_BYTES;
       for (;;) {
-        pool = memalign(0x1000, pool_sz);
+        pool = nx_plain_memalign(0x1000, pool_sz);
         if (pool || pool_sz <= OC_POOL_MIN_BYTES) break;
         pool_sz -= (size_t)64 * 1024 * 1024;   /* match the 128->64 MB ladder */
         debugPrintf("[oc] pool %u MB did not fit -- retrying at %u MB\n",
-                    (unsigned)((pool_sz + (128u << 20)) >> 20), (unsigned)(pool_sz >> 20));
+                    (unsigned)((pool_sz + (64u << 20)) >> 20), (unsigned)(pool_sz >> 20));
       }
       if (pool && oc_arena_init(win, winsz, pool, pool_sz)) {
         debugPrintf("[oc] ARMED: window %u MB @ %p, pool %u MB @ %p, heap-backed arena %u MB "

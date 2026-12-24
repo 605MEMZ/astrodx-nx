@@ -1054,10 +1054,12 @@ static GLuint g_fbo_bad[32]; static int g_fbo_bad_n;
 static void gl_BindFramebuffer_log(GLenum target, GLuint fb) {
   glBindFramebuffer(target, fb);
   if (!fb) return;                       /* default framebuffer is fine */
+  if (g_fbo_bad_n >= 32) return;         /* cap reports; don't stall/spam ring */
   GLenum st = glCheckFramebufferStatus(target);
-  if (st == 0x8CD5 /*COMPLETE*/) return;
+  if (st == 0x8CD5 /*COMPLETE*/ || st == 0x8CD7 /*MISSING_ATTACHMENT: fresh empty FBO*/)
+    return;
   for (int i = 0; i < g_fbo_bad_n; i++) if (g_fbo_bad[i] == fb) return;
-  if (g_fbo_bad_n < 32) g_fbo_bad[g_fbo_bad_n++] = fb;
+  g_fbo_bad[g_fbo_bad_n++] = fb;
   GLint ct = 0, cn = 0, dt = 0, dn = 0, stt = 0, sn = 0;
   glGetFramebufferAttachmentParameteriv(target, 0x8CE0 /*COLOR0*/, 0x8CD0, &ct);
   glGetFramebufferAttachmentParameteriv(target, 0x8CE0,             0x8CD1, &cn);

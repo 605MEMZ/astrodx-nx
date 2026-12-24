@@ -2,7 +2,7 @@
 
 > 在 Nintendo Switch 上原生运行 **AstroDX** Android ARM64 版本的 Homebrew 兼容层 / Loader。
 
-**当前默认分支 (`unity6-2.2`)：AstroDX `2.2.0.0023`（Unity `6000.3.18f1` / Unity 6.3）— `v2.2.0-pad3.5`**  
+**当前默认分支 (`unity6-2.2`)：AstroDX `2.2.0.0023`（Unity `6000.3.18f1` / Unity 6.3）— `v2.2.0-pad3.6`**  
 **旧版维护分支 (`master`)：AstroDX `2.0.0-b4`（Unity 2022），与 2.2 独立共存**
 
 本仓库**仅包含纯开源加载器源码与构建脚本**，不包含任何 AstroDX 闭源二进制（`.so`）、Unity 游戏资源或谱面文件（BYO-APK）。  
@@ -26,7 +26,7 @@
 - [x] **512 KB 零开销内存黑匣子日志**：正常游玩零 TF 卡写入，崩溃 / 卡死自动落盘，`L3 + R3` 一键导出快照
 - [x] **Title Override（39-bit）与桌面 NSP 前端（36-bit）双兼容**：预锁定 8 个 Horizon `KThreadLocalPage` + 12 个 OC 栈区窗口，彻底消除启动随机 `rc=0xd401` 与反复重试 `0xCE01` 崩溃
 - [x] **切 `HOME` / 休眠唤醒干净挂起与稳态时钟**：补全 `hosversion` 启动初始化，改用 `NoSuspend` 回调，切后台时排空 GPU、停止 `audout` 硬件流并同步存档；采用单调受限虚拟 VSync 时钟，彻底修复休眠/长暂停唤醒后 `Time.deltaTime` 归零导致的 `0fps` 异常与打击特效不显示
-- [x] **开箱即用与 FAT32 文件系统修复**：首次无存档启动自动写入默认 `ui_scale_factor = 0.8`（已有存档不覆盖）；内置教学谱零报错自动解压
+- [x] **开箱即用、长局稳定性与 FAT32 文件系统加固**：首次无存档启动自动写入默认 `ui_scale_factor = 0.8`（已有存档不覆盖）；内置教学谱零报错自动解压；专用 512 MB GPU 池与 OC 物理池彻底解耦 + 最小窗口优先分配，根治长局反复开歌/进设置调延迟 OOM；加固 FAT32 大小写重命名保护与路径末尾点/空格清洗
 
 ---
 
@@ -83,7 +83,9 @@ SD:\switch\astrodx220\
 └── levels\                     # 谱面目录（自行放入谱面文件夹）
 ```
 
-> - 谱面格式与安卓版完全一致：将谱面文件夹（内含 `maidata.txt`、`track.mp3/.ogg/.opus`、`bg.jpg/.png`、可选 `pv.mp4`）放入 `levels\` 即可，支持中文 / 日文目录名。
+> - **谱面目录命名重要提醒（UTF-8 / 中文路径）**：Switch 原生系统底层文件系统默认**不完整支持中文 / 日文等非 ASCII 文件夹名**。如果您的 Switch **未安装大气层中文路径（FS UTF-8）补丁**，往 `levels\` 放入中文/日文文件夹（或让游戏现场解压带中日文标题的 `.adx`/`.zip`）会被系统底层拒绝或隐藏，表现为您放入的谱面打开游戏后“消失/只剩默认两首”。
+>   - **推荐做法（无需系统补丁）**：在电脑上解压谱面，将 `levels\` 下的**谱面文件夹名改为纯英文或数字**（例如 `SD:\switch\astrodx220\levels\haiditan\` 或 `levels\001\`），文件夹内第一层直接放置 `maidata.txt`、`track.mp3/.ogg/.opus`、`bg.jpg/.png` 及可选 `pv.mp4`（不要多套一层目录）。**这完全不影响游戏内正常显示中文/日文歌名与曲师**（歌名读取自 `maidata.txt` 内部 `&title=`）。
+>   - 如果您的 Switch 已安装大气层 FS UTF-8（中文路径）补丁，则可直接使用中文/日文目录名。
 > - 从旧版无手柄 `2.2.0-0023` 升级时，只需用新版 `.nro` **直接覆盖原版 `.nro`**，不会影响任何谱面、存档或设置。
 > - 也支持放在 SD 卡根目录 `SD:\astrodx220\` 等自定义目录（加载器会按 `argv[0]` 自动定位）。
 
@@ -151,6 +153,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 | Tag | 说明 |
 | --- | --- |
+| `v2.2.0-0023-pad3.6-release` | 内存池与路径安全加固：`oc_pool`/`mmap_fallback` 绕过专用 512 MB GPU 池、OC 窗口改为最小窗口优先 + 安全尾槽校验、`mmap_arena_free` 支持精确尾部裁剪（根治长局多次开歌/调延迟 OOM）；加固 `rename_fake` FAT32 大小写重命名防自删、路径段末尾 `.`/空格清洗及真 UTF-8 `mbsnrtowcs`/`wcsnrtombs`；过滤无害空 FBO `0x8CD7` 日志刷屏 |
 | `v2.2.0-0023-pad3.5-release` | 改为单调受限虚拟 VSync 时钟（休眠/暂停唤醒钳位并补发两拍 60 Hz 节拍），根治休眠或长暂停唤醒后 `TimeManager` 外推至未来导致的 `0fps` 溢出与打击粒子特效不显示 |
 | `v2.2.0-0023-pad3.4-release` | 补回 `setsys` `hosversionSet` 启动初始化；改用 `AppletFocusHandlingMode_NoSuspend` 在切 `HOME` 时排空 GPU、停止 `audout` 硬件音频流并降低后台轮询 |
 | `v2.2.0-0023-pad3.3-release` | 新增切 `HOME` 挂起处理（暂停 vsync/audio/看门狗并同步存档）；移除未使用的 `socketInitializeDefault()`；补全 GLES3 FBO/BlendEq 状态保存与恢复 |
@@ -229,7 +232,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 This repository contains **only open-source loader code and build scripts** — no AstroDX APKs, proprietary `.so` binaries, Unity assets, or charts are distributed (BYO-APK).
 
-## Key Features (`unity6-2.2` / `v2.2.0-pad3.5`)
+## Key Features (`unity6-2.2` / `v2.2.0-pad3.6`)
 
 - [x] Native Unity 6.3 (`6000.3.18f1`) bring-up with 60 Hz VSync, `ALooper`, and touch JNI
 - [x] Simplified Chinese UI via Switch `pl:u` shared fonts and SFNT `name` table rewriting
@@ -238,12 +241,13 @@ This repository contains **only open-source loader code and build scripts** — 
 - [x] **ADOFAI-style glowing tapered trails** (`OFF` / `SHORT` / `MEDIUM` / `LONG`)
 - [x] **Embedded Chinese GLES quick-settings overlay** (`-` Minus button, persisted in `gamepad.cfg`)
 - [x] **512 KB zero-IO RAM flight recorder** (`crash_report.log`, `hang_report.log`, `L3+R3` `snapshot.log`, optional `enable_debug.txt`)
-- [x] **Stability, Sleep/Wake & HOME suspend fixes**: `KThreadLocalPage` pre-pinning + 12 OC windows (fixes random `0xd401` boot crashes), `hosversionSet` init, `NoSuspend` focus hook draining GPU & stopping `audout` cleanly, clamped virtual VSync clock (fixes `0fps` overflow & missing hit particles after Power Sleep/pause), unused `socketInitializeDefault()` removed
+- [x] **Stability, Memory & Sleep/Wake fixes**: Dedicated 512 MB GPU arena decoupled from `oc_pool`/`mmap_fallback` + best-fit OC window packing & exact arena tail-trim (fixes long-session/settings OOM), `KThreadLocalPage` pre-pinning + 12 OC windows (fixes random `0xd401` boot crashes), FAT32 case-only rename & trailing dot/space path hardening, `hosversionSet` init, `NoSuspend` focus hook draining GPU & stopping `audout` cleanly, clamped virtual VSync clock (fixes `0fps` overflow & missing hit particles after Power Sleep/pause), unused `socketInitializeDefault()` removed
 - [x] Compatible with both **Title Override (39-bit)** and **NSP forwarders (36-bit)**
 
 ## Setup & Notes
 
-1. Copy `astrodx_nx.nro` alongside `libmain.so`, `libunity.so`, `libil2cpp.so`, `lib_burst_generated.so`, `libbass*.so`, and `assets/` extracted from your legally obtained **AstroDX `2.2.0.0023`** APK into `SD:\switch\astrodx220\`, and place charts under `levels\`.
+1. Copy `astrodx_nx.nro` alongside `libmain.so`, `libunity.so`, `libil2cpp.so`, `lib_burst_generated.so`, `libbass*.so`, and `assets/` extracted from your legally obtained **AstroDX `2.2.0.0023`** APK into `SD:\switch\astrodx220\`, and place unpacked chart folders directly under `levels\`.
+   - **Important (Chart Folder Names / Non-ASCII Paths)**: Stock Horizon OS (`prFILE2`) does **not** reliably handle non-ASCII (CJK) directory names without an Atmosphere FS UTF-8 patch. On unpatched consoles, **use ASCII-only folder names** under `levels\` (e.g. `levels\001\`, `levels\song_a\`) with `maidata.txt` & `track.*` directly inside — in-game CJK song titles still display normally from `maidata.txt`. Otherwise non-ASCII folders or in-game `.adx`/`.zip` imports with CJK names may vanish / fail installation, leaving only the two built-in charts.
 2. Always launch via **Title Override** (hold `R` on a game) or a **desktop NSP forwarder** — do **not** launch in Album Applet mode.
 3. **Memory note**: Like other `.nro` Unity loaders (`system_resource=0 MB`), GPU/display resources share the system `SystemUnsafe` pool. If heavy background sysmodules leave almost no headroom, opening Album (`hbmenu` / Sphaira) while AstroDX is suspended may lock up the compositor — disable unused sysmodules or close AstroDX (`X`) before opening Album homebrew.
 4. Build with devkitPro `devkitA64 r23` + **`libnx 4.5.0`** (do not upgrade to 4.12) + `switch-mesa 20.1.0` + `SDL2 2.28.5` + `Switch FFmpeg 7.1` + Python 3 via `.\build.ps1`.

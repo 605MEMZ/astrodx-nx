@@ -660,6 +660,8 @@ static void mkdir_parents(const char *filepath) {
  *    maidata.txt has CRLF so its title-derived folder name ends in "\r\n",
  *    which Horizon FAT32 rejects with ENOENT ("Could not find a part of path");
  *  - replace FAT32-forbidden chars (: * ? " < > |) after "sdmc:" with '_';
+ *  - strip FAT32-illegal trailing dots and spaces from each path component
+ *    (preserving ".", "..", and leading dots such as ".casetest");
  *  - collapse redundant "//" and strip trailing "/" (except bare "sdmc:/").
  * Because every FS shim funnels through dev_path(), create/rename/stat/open
  * all see the exact same sanitized path. */
@@ -678,6 +680,35 @@ static void normalize_sdmc_path(char *buf) {
   }
   while (w > start + 1 && w[-1] == '/') w--;
   *w = '\0';
+
+  /* Strip FAT32-illegal trailing dots/spaces per segment in-place. Because
+   * each transformed segment is <= its original length, dst <= seg always. */
+  char *p = start, *dst = start;
+  if (*p == '/') *dst++ = *p++;
+  while (*p) {
+    char *seg = p;
+    while (*p && *p != '/') p++;
+    size_t len = (size_t)(p - seg);
+    int is_dot = (len == 1 && seg[0] == '.') ||
+                 (len == 2 && seg[0] == '.' && seg[1] == '.');
+    size_t keep = len;
+    if (!is_dot) {
+      while (keep > 0 && (seg[keep - 1] == '.' || seg[keep - 1] == ' '))
+        keep--;
+    }
+    if (keep == 0) {
+      *dst++ = '_';
+    } else {
+      if (dst != seg) memmove(dst, seg, keep);
+      dst += keep;
+    }
+    if (*p == '/') {
+      *dst++ = '/';
+      p++;
+    }
+  }
+  while (dst > start + 1 && dst[-1] == '/') dst--;
+  *dst = '\0';
 }
 
 static const char *dev_path(const char *p, char *buf, size_t n) {
@@ -814,6 +845,7 @@ int remove_fake(const char *path) {
  * Used as a fallback when Horizon's fsFsRenameDirectory/fsFsRenameFile fails with
  * EIO/EXDEV/EACCES/EBUSY (e.g. FAT/HOS rename quirks during level extraction). */
 static int nx_copy_file_raw(const char *src, const char *dst) {
+  if (!src || !dst || strcasecmp(src, dst) == 0) { errno = EINVAL; return -1; }
   int in = open(src, O_RDONLY);
   if (in < 0) return -1;
   mkdir_parents(dst);
@@ -889,6 +921,30 @@ int rename_fake(const char *from, const char *to) {
   if (!f2 || !*f2 || !t2 || !*t2) { errno = EINVAL; return -1; }
   if (!strcmp(f2, t2)) return 0;
 
+  /* Case-only rename on case-insensitive FAT32/HOS: f2 and t2 alias the SAME
+   * on-disk entry, so NEVER unlink(t2)/rmdir(t2) or run copy+rm (which would
+   * truncate or destroy the source!). Try direct rename, then safe two-step
+   * rename via a temporary sibling; if FS still refuses while source exists,
+   * leave the entry intact and report success. */
+  if (strcasecmp(f2, t2) == 0) {
+    struct stat sf;
+    if (stat(f2, &sf) != 0) { errno = ENOENT; return -1; }
+    int r = rename(f2, t2);
+    if (r != 0) {
+      char tmp[800];
+      struct stat stmp;
+      int n = snprintf(tmp, sizeof tmp, "%s.__nxcase", f2);
+      if (n > 0 && (size_t)n < sizeof tmp && stat(tmp, &stmp) != 0) {
+        if (rename(f2, tmp) == 0) {
+          if (rename(tmp, t2) == 0) r = 0;
+          else (void)rename(tmp, f2); /* rollback: never strand or lose data */
+        }
+      }
+    }
+    if (r != 0 && stat(f2, &sf) == 0) r = 0;
+    return r;
+  }
+
   /* Ensure destination parent exists (matches Android/Linux flows where parent
    * dir creation may race or be omitted, and FAT/HOS fails instead). */
   mkdir_parents(t2);
@@ -919,7 +975,7 @@ int rename_fake(const char *from, const char *to) {
   int used_fb = 0;
   if (r != 0 && (e == EIO || e == EXDEV || e == EACCES || e == EBUSY)) {
     size_t flen = strlen(f2);
-    int dst_inside_src = (strncmp(t2, f2, flen) == 0 && t2[flen] == '/');
+    int dst_inside_src = (strncasecmp(t2, f2, flen) == 0 && t2[flen] == '/');
     struct stat sf;
     if (!dst_inside_src && stat(f2, &sf) == 0) {
       if (nx_copy_tree_raw(f2, t2, 0) == 0) {
@@ -1442,19 +1498,130 @@ unsigned long long strtoull_l_fake(const char *s, char **end, int base, void *lo
 int wcscoll_l_fake(const wchar_t *a, const wchar_t *b, void *loc) { (void)loc; return wcscoll(a, b); }
 size_t wcsxfrm_l_fake(wchar_t *dst, const wchar_t *src, size_t n, void *loc) { (void)loc; return wcsxfrm(dst, src, n); }
 
+/* Real UTF-8 <-> UTF-32 conversion (matching Android Bionic's UTF-8 locale and
+ * 32-bit wchar_t on AArch64), replacing the previous single-byte Latin-1 stub. */
 size_t mbsnrtowcs_fake(wchar_t *dst, const char **src, size_t nms, size_t len, void *ps) {
   (void)ps;
-  size_t i = 0; const char *s = *src;
-  while (i < nms && s[i] && (!dst || i < len)) { if (dst) dst[i] = (unsigned char)s[i]; i++; }
-  if (dst && i < len) { dst[i] = 0; *src = NULL; }
-  return i;
+  if (!src || !*src) return 0;
+  const unsigned char *s = (const unsigned char *)*src;
+  size_t pos = 0, out = 0;
+  while (pos < nms && (!dst || out < len)) {
+    unsigned char b0 = s[pos];
+    if (b0 == 0) {
+      if (dst) { dst[out] = 0; *src = NULL; }
+      return out;
+    }
+    uint32_t cp = 0;
+    size_t need = 1;
+    if (b0 < 0x80) {
+      cp = b0;
+    } else if (b0 >= 0xC2 && b0 <= 0xDF) {
+      need = 2;
+      if (pos + need > nms) break;
+      unsigned char b1 = s[pos + 1];
+      if ((b1 & 0xC0) != 0x80) { if (dst) *src = (const char *)(s + pos); errno = EILSEQ; return (size_t)-1; }
+      cp = ((uint32_t)(b0 & 0x1F) << 6) | (uint32_t)(b1 & 0x3F);
+    } else if (b0 >= 0xE0 && b0 <= 0xEF) {
+      need = 3;
+      if (pos + need > nms) {
+        if (pos + 1 < nms && (s[pos + 1] & 0xC0) != 0x80) {
+          if (dst) *src = (const char *)(s + pos); errno = EILSEQ; return (size_t)-1;
+        }
+        break;
+      }
+      unsigned char b1 = s[pos + 1], b2 = s[pos + 2];
+      if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) {
+        if (dst) *src = (const char *)(s + pos); errno = EILSEQ; return (size_t)-1;
+      }
+      cp = ((uint32_t)(b0 & 0x0F) << 12) | ((uint32_t)(b1 & 0x3F) << 6) | (uint32_t)(b2 & 0x3F);
+      if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) {
+        if (dst) *src = (const char *)(s + pos); errno = EILSEQ; return (size_t)-1;
+      }
+    } else if (b0 >= 0xF0 && b0 <= 0xF4) {
+      need = 4;
+      if (pos + need > nms) {
+        for (size_t k = 1; pos + k < nms; k++) {
+          if ((s[pos + k] & 0xC0) != 0x80) {
+            if (dst) *src = (const char *)(s + pos); errno = EILSEQ; return (size_t)-1;
+          }
+        }
+        break;
+      }
+      unsigned char b1 = s[pos + 1], b2 = s[pos + 2], b3 = s[pos + 3];
+      if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) {
+        if (dst) *src = (const char *)(s + pos); errno = EILSEQ; return (size_t)-1;
+      }
+      cp = ((uint32_t)(b0 & 0x07) << 18) | ((uint32_t)(b1 & 0x3F) << 12) |
+           ((uint32_t)(b2 & 0x3F) << 6)  | (uint32_t)(b3 & 0x3F);
+      if (cp < 0x10000 || cp > 0x10FFFF) {
+        if (dst) *src = (const char *)(s + pos); errno = EILSEQ; return (size_t)-1;
+      }
+    } else {
+      if (dst) *src = (const char *)(s + pos);
+      errno = EILSEQ;
+      return (size_t)-1;
+    }
+    if (dst) dst[out] = (wchar_t)cp;
+    out++;
+    pos += need;
+  }
+  if (dst) *src = (const char *)(s + pos);
+  return out;
 }
 size_t wcsnrtombs_fake(char *dst, const wchar_t **src, size_t nwc, size_t len, void *ps) {
   (void)ps;
-  size_t i = 0; const wchar_t *s = *src;
-  while (i < nwc && s[i] && (!dst || i < len)) { if (dst) dst[i] = (char)s[i]; i++; }
-  if (dst && i < len) { dst[i] = 0; *src = NULL; }
-  return i;
+  if (!src || !*src) return 0;
+  const wchar_t *s = *src;
+  size_t i = 0, out = 0;
+  while (i < nwc) {
+    uint32_t wc = (uint32_t)s[i];
+    if (wc == 0) {
+      if (dst) {
+        if (out >= len) { *src = s + i; return out; }
+        dst[out] = '\0';
+        *src = NULL;
+      }
+      return out;
+    }
+    char tmp[4];
+    size_t eb = 0;
+    if (wc < 0x80) {
+      tmp[0] = (char)wc;
+      eb = 1;
+    } else if (wc < 0x800) {
+      tmp[0] = (char)(0xC0 | (wc >> 6));
+      tmp[1] = (char)(0x80 | (wc & 0x3F));
+      eb = 2;
+    } else if (wc <= 0xFFFF) {
+      if (wc >= 0xD800 && wc <= 0xDFFF) {
+        if (dst) *src = s + i;
+        errno = EILSEQ;
+        return (size_t)-1;
+      }
+      tmp[0] = (char)(0xE0 | (wc >> 12));
+      tmp[1] = (char)(0x80 | ((wc >> 6) & 0x3F));
+      tmp[2] = (char)(0x80 | (wc & 0x3F));
+      eb = 3;
+    } else if (wc <= 0x10FFFF) {
+      tmp[0] = (char)(0xF0 | (wc >> 18));
+      tmp[1] = (char)(0x80 | ((wc >> 12) & 0x3F));
+      tmp[2] = (char)(0x80 | ((wc >> 6) & 0x3F));
+      tmp[3] = (char)(0x80 | (wc & 0x3F));
+      eb = 4;
+    } else {
+      if (dst) *src = s + i;
+      errno = EILSEQ;
+      return (size_t)-1;
+    }
+    if (dst) {
+      if (out + eb > len) { *src = s + i; return out; }
+      for (size_t k = 0; k < eb; k++) dst[out + k] = tmp[k];
+    }
+    out += eb;
+    i++;
+  }
+  if (dst) *src = s + i;
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1824,16 +1991,48 @@ static int oc_range_unmapped_or_mark(OcWin *W, size_t start_pg, size_t cnt) {
   return clean;
 }
 
-// Reserve address space in the OC window. Mirrors mmap_arena_alloc_locked's
-// 256MB-aligned tail-overflow so Unity's 511MB over-map nets one 256MB slot.
+extern void *nx_plain_memalign(size_t al, size_t sz);
+extern void  nx_plain_free(void *p);
+
+/* Verify that a Pass 2 tail-spill [s0, s0 + slen) does not overlap any other
+ * OC window or the heap-backed mmap_arena, so Unity's immediate alignment
+ * tail-munmap is guaranteed to be a harmless no-op outside `self`. */
+static int oc_spill_safe_locked(const OcWin *self, uintptr_t s0, size_t slen) {
+  if (!slen) return 1;
+  uintptr_t s1 = s0 + slen;
+  if (s1 < s0) return 0;
+  for (int w = 0; w < oc_nwin; w++) {
+    const OcWin *O = &oc_win[w];
+    if (O == self) continue;
+    uintptr_t o0 = (uintptr_t)O->base;
+    uintptr_t o1 = o0 + O->pages * MMAP_PAGE;
+    if (s0 < o1 && s1 > o0) return 0;
+  }
+  if (mmap_arena && mmap_usable) {
+    uintptr_t a0 = (uintptr_t)mmap_arena;
+    uintptr_t a1 = a0 + mmap_usable;
+    if (s0 < a1 && s1 > a0) return 0;
+  }
+  return 1;
+}
+
+// Reserve address space in the OC windows. Windows are sorted largest-first at
+// boot; scan SMALLEST-FIRST (best-fit) so Unity's 127 MB (kept 64 MB) boot
+// pools fill the smaller 64/128/256 MB windows completely (including safe
+// tail-slots) instead of fragmenting Window 0, keeping >=192 MB contiguous in
+// Window 0 for 191 MB (64 MB Texture) song-load reservations.
 // caller holds g_mmap_lock.
 static void *oc_alloc_locked(size_t len, size_t *got) {
   *got = 0;
   size_t need = (len + MMAP_PAGE - 1) / MMAP_PAGE; if (!need) need = 1;
   const size_t step = MMAP_BIG_ALIGN / MMAP_PAGE;
-  size_t kept = need > step ? need - step : need;
-  for (int w = 0; w < oc_nwin; w++) {                          // pass 1: full over-map fits
+  const int is_overmap = ((len & (MMAP_BIG_ALIGN - 1)) == (MMAP_BIG_ALIGN - MMAP_PAGE));
+  const size_t kept = (is_overmap && need > step)
+                        ? (((need - (step - 1) + step - 1) / step) * step)
+                        : need;
+  for (int w = oc_nwin - 1; w >= 0; w--) {
     OcWin *W = &oc_win[w];
+    // pass 1 inside window W: full over-map fits
     for (size_t i = 0; i + need <= W->pages; i += step) {
       size_t run = 0; while (run < need && !W->used[i + run]) run++;
       if (run == need && oc_range_unmapped_or_mark(W, i, need)) {
@@ -1841,16 +2040,20 @@ static void *oc_alloc_locked(size_t len, size_t *got) {
         *got = need * MMAP_PAGE; return W->base + i * MMAP_PAGE;
       }
     }
-  }
-  for (int w = 0; w < oc_nwin; w++) {                          // pass 2: tail slot
-    OcWin *W = &oc_win[w];
-    for (size_t i = 0; i < W->pages; i += step) {
-      if (i + need <= W->pages) continue;
-      size_t avail = W->pages - i; if (avail < kept) continue;
-      size_t run = 0; while (run < avail && !W->used[i + run]) run++;
-      if (run == avail && oc_range_unmapped_or_mark(W, i, avail)) {
-        for (size_t k = 0; k < avail; k++) W->used[i + k] = 1;
-        *got = avail * MMAP_PAGE; return W->base + i * MMAP_PAGE;
+    // pass 2 inside window W: safe tail-slot for Unity alignment over-maps
+    if (is_overmap) {
+      for (size_t i = 0; i < W->pages; i += step) {
+        if (i + need <= W->pages) continue;
+        size_t avail = W->pages - i; if (avail < kept) continue;
+        size_t spill_pg = (i + need) - W->pages;
+        if (!oc_spill_safe_locked(W, (uintptr_t)(W->base + W->pages * MMAP_PAGE),
+                                  spill_pg * MMAP_PAGE))
+          continue;
+        size_t run = 0; while (run < avail && !W->used[i + run]) run++;
+        if (run == avail && oc_range_unmapped_or_mark(W, i, avail)) {
+          for (size_t k = 0; k < avail; k++) W->used[i + k] = 1;
+          *got = avail * MMAP_PAGE; return W->base + i * MMAP_PAGE;
+        }
       }
     }
   }
@@ -2061,7 +2264,7 @@ static void mmap_arena_init_locked(void) {
   } else {
     // fallback (small heap / applet): memalign a modest arena (< 2GB newlib limit)
     const size_t want = (size_t)768 * 1024 * 1024 + MMAP_BIG_ALIGN;
-    uint8_t *raw = memalign(MMAP_PAGE, want);
+    uint8_t *raw = nx_plain_memalign(MMAP_PAGE, want);
     if (!raw) fatal_error("mmap arena alloc (%u MB) failed", (unsigned)(want >> 20));
     base   = (uint8_t *)(((uintptr_t)raw + (MMAP_BIG_ALIGN - 1)) & ~(MMAP_BIG_ALIGN - 1));
     usable = (size_t)768 * 1024 * 1024;
@@ -2222,23 +2425,43 @@ static void mmap_arena_free(void *addr, size_t len) {
   if (off >= mmap_usable) return;
   size_t first = off / MMAP_PAGE;
   size_t cnt   = (len + MMAP_PAGE - 1) / MMAP_PAGE;
+  if (first + cnt > mmap_pages) cnt = mmap_pages - first;
   size_t asked = cnt;
   mutexLock(&g_mmap_lock);
   if (!mmap_runlen[first]) {
     /* Not the start of any allocation. Round 112 clamped only at the far end, so
      * a free landing MID-RUN still released everything from there to the next
-     * run start -- the tail of a live allocation. Those pages went back on the
-     * list, the next mmap took them, and the MAP_ANONYMOUS memset punched a
-     * zeroed hole INSIDE memory the owner was still using.
+     * run start -- the tail of a live allocation.
      *
-     * That is what the round-113 dump showed: the faulting object and a
-     * perfectly valid one 107 KB away were in the SAME 869-page run, the page
-     * marked RESERVED. A live allocation with a hole in it.
-     *
-     * Refuse. Address space leaks (192 MB arena, ~42 MB in use) and that costs
-     * nothing; handing out live memory costs a crash. */
+     * Exception: an EXACT TAIL TRIM of a big alignment over-map (e.g. Unity
+     * maps 191 MB at 64 MB alignment and immediately munmaps the trailing
+     * 64 MB - 4 KB). No live pages of that run follow the trimmed tail, so
+     * shrinking mmap_runlen[owner] and freeing the tail immediately is exact
+     * and avoids stranding 64 MB quarantine walls across the 512 MB arena. */
     const int mid = mmap_used[first] ? 1 : 0;
     if (mid) {
+      size_t owner = first;
+      while (owner > 0 && mmap_used[owner - 1] && !mmap_runlen[owner]) owner--;
+      if (owner < first &&
+          mmap_runlen[owner] >= (MMAP_BIG_THRESH / MMAP_PAGE) &&
+          owner + mmap_runlen[owner] > first &&
+          first + cnt >= owner + mmap_runlen[owner]) {
+        size_t owner_end = owner + mmap_runlen[owner];
+        size_t tail = owner_end - first;
+        mmap_runlen[owner] = (uint32_t)(first - owner);
+        for (size_t k = 0; k < tail && first + k < mmap_pages; k++) {
+          if (mmap_qmap[first + k]) mmap_qmap[first + k] = 0;
+          mmap_used[first + k] = 0;
+        }
+        for (unsigned e = 0; e < g_arena_q_n; ) {
+          const size_t qs = g_arena_q[e].page, qe = qs + g_arena_q[e].pages;
+          if (qs < first + tail && first < qe) g_arena_q[e] = g_arena_q[--g_arena_q_n];
+          else e++;
+        }
+        arena_ev(2, first, tail);
+        mutexUnlock(&g_mmap_lock);
+        return;
+      }
       /* Unity is releasing part of its own pool: quarantine the range so the
        * normal allocator cannot hand it out, and a later big request can
        * recycle it. Pages stay used=1; qmap marks them quarantined. */
@@ -2251,19 +2474,28 @@ static void mmap_arena_free(void *addr, size_t len) {
     mutexUnlock(&g_mmap_lock);
     return;
   }
-  if (cnt > mmap_runlen[first]) cnt = mmap_runlen[first];
+  size_t orig_rl = mmap_runlen[first];
+  if (cnt > orig_rl) cnt = orig_rl;
   mmap_runlen[first] = 0;
   size_t done = 0;
   for (size_t k = 0; k < cnt && first + k < mmap_pages; k++) {
     /* a run length recorded mid-way means a DIFFERENT allocation starts here */
     if (k && mmap_runlen[first + k]) break;
-    if (mmap_qmap[first + k]) { mmap_qmap[first + k] = 0; continue; }  /* quarantined: invalidate */
+    if (mmap_qmap[first + k]) mmap_qmap[first + k] = 0;
+    mmap_used[first + k] = 0;
+    done++;
+  }
+  /* Also reclaim any trailing quarantined pages that belonged to this run */
+  for (size_t k = cnt; k < orig_rl && first + k < mmap_pages; k++) {
+    if (mmap_runlen[first + k]) break;
+    if (!mmap_qmap[first + k]) break;
+    mmap_qmap[first + k] = 0;
     mmap_used[first + k] = 0;
     done++;
   }
   for (unsigned e = 0; e < g_arena_q_n; ) {
     const size_t qs = g_arena_q[e].page, qe = qs + g_arena_q[e].pages;
-    if (qs < first + cnt && first < qe) g_arena_q[e] = g_arena_q[--g_arena_q_n];
+    if (qs < first + done && first < qe) g_arena_q[e] = g_arena_q[--g_arena_q_n];
     else e++;
   }
   arena_ev(2, first, done);
@@ -2289,7 +2521,7 @@ static size_t g_fb_bytes = 0;
 static Mutex g_fb_lock;
 
 static void *mmap_fallback(size_t length, int flags, int fd, long offset) {
-  void *q = memalign(MMAP_PAGE, length);
+  void *q = nx_plain_memalign(MMAP_PAGE, length);
   if (!q) return NULL;
   long got = 0;
   if (flags & BIONIC_MAP_ANONYMOUS) {
@@ -2340,7 +2572,7 @@ static int mmap_fallback_free(void *addr, size_t len) {
       if (ov >= g_fb[i].live) g_fb[i].live = 0;
       else g_fb[i].live -= ov;
       if (g_fb[i].live == 0) {
-        free(g_fb[i].ptr);
+        nx_plain_free(g_fb[i].ptr);
         g_fb_bytes -= g_fb[i].len;
         g_fb[i] = g_fb[--g_fb_n];
       }
