@@ -1,6 +1,6 @@
 # AstroDX NX
 
-> 在 Nintendo Switch 上原生运行 **AstroDX** Android ARM64 版本的 Homebrew 兼容层 / Loader。
+> 在 Nintendo Switch 上原生运行 **[AstroDX](https://github.com/2394425147/astrodx)** Android ARM64 版本的 Homebrew 兼容层 / Loader。
 
 **当前默认分支 (`unity6-2.2`)：AstroDX `2.2.0.0023`（Unity `6000.3.18f1` / Unity 6.3）— `v2.2.0-pad3.6`**  
 **旧版维护分支 (`master`)：AstroDX `2.0.0-b4`（Unity 2022），与 2.2 独立共存**
@@ -67,7 +67,7 @@
 
 ### 1. 准备游戏文件
 
-从官方发布的 Android **AstroDX `2.2.0.0023`** APK 中解压以下文件，连同编译好的 `astrodx_nx.nro`（或发行包中的 `.nro`）放入 Switch TF 卡：
+从原版项目仓库 [2394425147/astrodx](https://github.com/2394425147/astrodx) 官方发布的 Android **AstroDX `2.2.0.0023`** APK 中解压以下文件，连同编译好的 `astrodx_nx.nro`（或发行包中的 `.nro`）放入 Switch TF 卡：
 
 ```text
 SD:\switch\astrodx220\
@@ -207,6 +207,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 ## 项目来源与致谢
 
+- 原版游戏项目：**AstroDX**（Reflektone）— <https://github.com/2394425147/astrodx>
 - 底层 Loader / Shim 基础设施沿用开源 Nintendo Switch / Android `.so` 加载器项目生态（含 `phigros_nx` 等上游思路），感谢所有上游项目与贡献者。
 - 本项目在移植、逆向定位、代码编写与实机排障过程中，使用 **DeepSeek V4.1 Flash** 与 **Gemini 4 Neon** 模型协同开发完成。
 
@@ -214,7 +215,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 ## 免责声明与版权说明
 
-1. **原作归属**：AstroDX（原 MaipadDX）为 Reflektone（GitHub: `2394425147/astrodx`）开发并免费发布的社区项目，本项目仅提供 Nintendo Switch 平台下的原生运行加载器适配，并非官方发布版本。
+1. **原作归属**：AstroDX（原 MaipadDX）为 Reflektone（GitHub: [2394425147/astrodx](https://github.com/2394425147/astrodx)）开发并免费发布的社区项目，本项目仅提供 Nintendo Switch 平台下的原生运行加载器适配，并非官方发布版本。
 2. **免费与开源声明**：AstroDX 官方及本移植加载器均永久完全免费，严禁用于任何形式的商业售卖、付费打包或盈利性分发。加载器代码沿用上游 Switch `.so` 加载器开源生态的 MIT 许可（详见 [LICENSE.ref](LICENSE.ref)）。
 3. **版权与使用范围**：本仓库不包含任何原版游戏二进制、资源文件或谱面。用户需自行获取原版 APK 资源用于个人学习与自用体验，切勿未经授权公开再分发原版游戏资源或受版权保护的谱面/音视频文件。
 4. **风险提示**：使用自制系统及第三方加载器可能存在设备稳定性、存档或数据丢失风险，使用本软件产生的一切后果由使用者自行承担；如原版权方认为本项目存在不妥，请联系移除。
@@ -225,7 +226,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 ## About
 
-**AstroDX NX** is an unofficial native compatibility layer / `.nro` loader for running the Android ARM64 release of **AstroDX** on Nintendo Switch.
+**AstroDX NX** is an unofficial native compatibility layer / `.nro` loader for running the Android ARM64 release of **[AstroDX](https://github.com/2394425147/astrodx)** on Nintendo Switch.
 
 - **Default branch (`unity6-2.2`)**: Targets **AstroDX `2.2.0.0023`** (Unity `6000.3.18f1` / Unity 6.3), now including the dual-stick ring touch enhancement (formerly Pad+), glowing trails, Chinese HUD overlay, and zero-IO flight recorder.
 - **Legacy branch (`master`)**: Targets **AstroDX `2.0.0-b4`** (Unity 2022).
@@ -246,7 +247,7 @@ This repository contains **only open-source loader code and build scripts** — 
 
 ## Setup & Notes
 
-1. Copy `astrodx_nx.nro` alongside `libmain.so`, `libunity.so`, `libil2cpp.so`, `lib_burst_generated.so`, `libbass*.so`, and `assets/` extracted from your legally obtained **AstroDX `2.2.0.0023`** APK into `SD:\switch\astrodx220\`, and place unpacked chart folders directly under `levels\`.
+1. Copy `astrodx_nx.nro` alongside `libmain.so`, `libunity.so`, `libil2cpp.so`, `lib_burst_generated.so`, `libbass*.so`, and `assets/` extracted from your legally obtained **AstroDX `2.2.0.0023`** APK (from the official repository: <https://github.com/2394425147/astrodx>) into `SD:\switch\astrodx220\`, and place unpacked chart folders directly under `levels\`.
    - **Important (Chart Folder Names / Non-ASCII Paths)**: Stock Horizon OS (`prFILE2`) does **not** reliably handle non-ASCII (CJK) directory names without an Atmosphere FS UTF-8 patch. On unpatched consoles, **use ASCII-only folder names** under `levels\` (e.g. `levels\001\`, `levels\song_a\`) with `maidata.txt` & `track.*` directly inside — in-game CJK song titles still display normally from `maidata.txt`. Otherwise non-ASCII folders or in-game `.adx`/`.zip` imports with CJK names may vanish / fail installation, leaving only the two built-in charts.
 2. Always launch via **Title Override** (hold `R` on a game) or a **desktop NSP forwarder** — do **not** launch in Album Applet mode.
 3. **Memory note**: Like other `.nro` Unity loaders (`system_resource=0 MB`), GPU/display resources share the system `SystemUnsafe` pool. If heavy background sysmodules leave almost no headroom, opening Album (`hbmenu` / Sphaira) while AstroDX is suspended may lock up the compositor — disable unused sysmodules or close AstroDX (`X`) before opening Album homebrew.
@@ -254,9 +255,10 @@ This repository contains **only open-source loader code and build scripts** — 
 
 ## Credits & Development
 
+- Original game project: **AstroDX** by Reflektone — <https://github.com/2394425147/astrodx>
 - Built upon the open-source Nintendo Switch / Android `.so` loader ecosystem (MIT-licensed; see [LICENSE.ref](LICENSE.ref)).
 - Developed collaboratively with **DeepSeek V4.1 Flash** and **Gemini 4 Neon**.
 
 ## Disclaimer
 
-Unofficial community homebrew project, not affiliated with or endorsed by Reflektone (`2394425147/astrodx`). Permanently free and strictly non-commercial. No game binaries, assets, or copyrighted charts are included. Use at your own risk; contact the maintainer for removal if any rightsholder has concerns.
+Unofficial community homebrew project, not affiliated with or endorsed by Reflektone ([2394425147/astrodx](https://github.com/2394425147/astrodx)). Permanently free and strictly non-commercial. No game binaries, assets, or copyrighted charts are included. Use at your own risk; contact the maintainer for removal if any rightsholder has concerns.
